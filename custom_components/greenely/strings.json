@@ -34,7 +34,6 @@
         "data": {
           "energy_statistics": "Energy Dashboard statistics",
           "statistics_backfill_days": "Statistics backfill days",
-          "electricity_production": "Electricity production statistics (solar)",
           "prices": "Price sensor",
           "homekit_compatible": "HomeKit compatible"
         }

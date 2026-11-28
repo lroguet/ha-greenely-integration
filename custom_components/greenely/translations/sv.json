@@ -31,7 +31,6 @@
         "step": {
             "init": {
                 "data": {
-                    "electricity_production": "Statistik för producerad el (solceller)",
                     "energy_statistics": "Statistik för energidashboard",
                     "homekit_compatible": "HomeKit kompatibel",
                     "prices": "Prissensor",

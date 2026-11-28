@@ -31,7 +31,6 @@
         "step": {
             "init": {
                 "data": {
-                    "electricity_production": "Electricity production statistics (solar)",
                     "energy_statistics": "Energy Dashboard statistics",
                     "homekit_compatible": "HomeKit compatible",
                     "prices": "Price sensor",

@@ -121,26 +121,6 @@ class GreenelyApi:
             _LOGGER.error("Failed to fetch hourly cost data, %s", last_response.text)
         return None
 
-    def get_hourly_production(
-        self, start_date: date | datetime, end_date: date | datetime
-    ) -> dict[str, Any] | None:
-        """Fetch hourly produced electricity (solar) in Wh."""
-        url = (
-            f"{self._url_facilities_base}{self._facility_id}/produced-electricity"
-            f"?from={start_date.strftime('%Y-%m-%d')}"
-            f"&to={end_date.strftime('%Y-%m-%d')}"
-            "&resolution=hourly"
-        )
-        _LOGGER.debug("Fetching hourly produced electricity from %s", url)
-        response = self._get(url)
-        if response is not None and response.status_code == httpx.codes.ok:
-            return response.json().get("data", {})
-        if response is not None:
-            _LOGGER.error(
-                "Failed to fetch hourly produced electricity data, %s", response.text
-            )
-        return None
-
     def get_facility_id(self) -> str | None:
         """Fetch the primary (or first) facility ID for this account."""
         result = self._get(self._url_facilities_base)

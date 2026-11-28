@@ -42,7 +42,6 @@ STATISTICS_UPDATE_INTERVAL = timedelta(hours=1)
 MAX_FETCH_CHUNK_DAYS = 90
 CONSUMPTION_STATISTIC_SUFFIX = "electricity_consumption"
 COST_STATISTIC_SUFFIX = "electricity_cost"
-PRODUCTION_STATISTIC_SUFFIX = "electricity_production"
 ENERGY_SCALE_DIVISOR = 1000.0
 COST_SCALE_DIVISOR = 100000.0
 DEFAULT_CURRENCY = "SEK"
@@ -333,7 +332,6 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         api: GreenelyApi,
         facility_id: str,
         backfill_days: int = DEFAULT_STATISTICS_BACKFILL_DAYS,
-        include_production: bool = False,
         config_entry: Any = None,
     ) -> None:
         super().__init__(
@@ -346,10 +344,9 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         self._api = api
         self._facility_id = str(facility_id)
         self._backfill_days = max(1, int(backfill_days))
-        self._include_production = include_production
 
     async def _async_update_data(self) -> GreenelyStatisticsData:
-        """Fetch new hourly usage, cost, and optional solar production into HA LTS."""
+        """Fetch new hourly usage and cost into Home Assistant LTS."""
         if not await self.hass.async_add_executor_job(self._api.check_auth):
             raise UpdateFailed("Unable to authenticate with Greenely API")
 
@@ -394,21 +391,6 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
             )
         except UpdateFailed as err:
             _LOGGER.warning("Skipping Greenely electricity cost statistics: %s", err)
-
-        if self._include_production:
-            production_id = make_statistic_id(
-                self._facility_id, PRODUCTION_STATISTIC_SUFFIX
-            )
-            await self._async_sync_series(
-                metadata=build_energy_metadata(
-                    production_id,
-                    f"Greenely {self._facility_id} Electricity Production",
-                ),
-                fetch_fn=self._api.get_hourly_production,
-                value_key="value",
-                scale_divisor=ENERGY_SCALE_DIVISOR,
-                allow_negative=False,
-            )
 
         return GreenelyStatisticsData(
             yesterday_usage_kwh=yesterday_kwh,

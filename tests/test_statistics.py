@@ -537,7 +537,6 @@ class TestStatisticsCoordinator(unittest.TestCase):
             api=api,
             facility_id="999",
             backfill_days=365,
-            include_production=False,
         )
 
         fixed_now = datetime(2026, 11, 28, 14, 51, tzinfo=STOCKHOLM)
@@ -636,7 +635,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
 
         add_mock.assert_not_called()
 
-    def test_solar_production_and_cost_synced_together(self) -> None:
+    def test_consumption_and_cost_synced_together(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
         api.check_auth.return_value = True
@@ -646,16 +645,12 @@ class TestStatisticsCoordinator(unittest.TestCase):
         api.get_hourly_cost.return_value = {
             "0": {"localtime": "2026-11-27 12:00", "cost": 225000}
         }
-        api.get_hourly_production.return_value = {
-            "0": {"localtime": "2026-11-27 12:00", "value": 3200}
-        }
 
         coord = stats_mod.GreenelyStatisticsCoordinator(
             hass=hass,
             api=api,
             facility_id="42",
             backfill_days=7,
-            include_production=True,
         )
 
         fixed_now = datetime(2026, 11, 28, 14, 0, tzinfo=STOCKHOLM)
@@ -668,18 +663,17 @@ class TestStatisticsCoordinator(unittest.TestCase):
         ):
             asyncio.run(coord._async_update_data())
 
-        self.assertEqual(add_mock.call_count, 3)
+        self.assertEqual(add_mock.call_count, 2)
         stat_ids = [call.args[1]["statistic_id"] for call in add_mock.call_args_list]
         self.assertEqual(
             stat_ids,
             [
                 "greenely:42_electricity_consumption",
                 "greenely:42_electricity_cost",
-                "greenely:42_electricity_production",
             ],
         )
+        self.assertEqual(add_mock.call_args_list[0].args[2][-1]["sum"], 1.5)
         self.assertEqual(add_mock.call_args_list[1].args[2][-1]["sum"], 2.25)
-        self.assertEqual(add_mock.call_args_list[2].args[2][-1]["sum"], 3.2)
 
     def test_cost_fetch_failure_does_not_break_consumption_sync(self) -> None:
         hass = HomeAssistant()

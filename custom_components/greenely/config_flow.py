@@ -21,8 +21,6 @@ from .api import GreenelyApi
 from .const import (
     DEFAULT_STATISTICS_BACKFILL_DAYS,
     DOMAIN,
-    GREENELY_DAILY_PRODUCED_ELECTRICITY,
-    GREENELY_ELECTRICITY_PRODUCTION,
     GREENELY_ENERGY_STATISTICS,
     GREENELY_FACILITY_ID,
     GREENELY_HOMEKIT_COMPATIBLE,
@@ -177,7 +175,6 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
                 options={
                     GREENELY_ENERGY_STATISTICS: True,
                     GREENELY_STATISTICS_BACKFILL_DAYS: DEFAULT_STATISTICS_BACKFILL_DAYS,
-                    GREENELY_ELECTRICITY_PRODUCTION: False,
                     GREENELY_PRICES: True,
                     GREENELY_FACILITY_ID: stored_facility_id,
                 },
@@ -226,10 +223,6 @@ class GreenelyOptionsFlow(OptionsFlow):
         )
 
     def _get_options_schema(self) -> vol.Schema:
-        production_default = self._config_entry.options.get(
-            GREENELY_ELECTRICITY_PRODUCTION,
-            self._config_entry.options.get(GREENELY_DAILY_PRODUCED_ELECTRICITY, False),
-        )
         return vol.Schema(
             {
                 vol.Optional(
@@ -245,10 +238,6 @@ class GreenelyOptionsFlow(OptionsFlow):
                         DEFAULT_STATISTICS_BACKFILL_DAYS,
                     ),
                 ): vol.All(vol.Coerce(int), vol.Range(min=1, max=3650)),
-                vol.Optional(
-                    GREENELY_ELECTRICITY_PRODUCTION,
-                    default=production_default,
-                ): bool,
                 vol.Optional(
                     GREENELY_PRICES,
                     default=self._config_entry.options.get(GREENELY_PRICES, True),
