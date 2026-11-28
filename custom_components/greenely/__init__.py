@@ -16,7 +16,6 @@ from .const import (
     GREENELY_FACILITY_ID,
     GREENELY_STATISTICS_BACKFILL_DAYS,
 )
-from .services import async_setup_services
 from .statistics import GreenelyStatisticsCoordinator
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
@@ -86,7 +85,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
     entry.async_on_unload(entry.add_update_listener(async_update_options))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-    await async_setup_services(hass)
     return True
 
 

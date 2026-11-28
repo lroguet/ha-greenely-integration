@@ -39,25 +39,5 @@
                 "title": "Greenely Options"
             }
         }
-    },
-    "services": {
-        "fetch_facilities": {
-            "name": "Fetch Facilities",
-            "description": "Fetches the facility IDs from Greenely and outputs the formatted details in a notification. Optionally, the complete output can also be sent in JSON format.",
-            "fields": {
-                "email": {
-                    "name": "Email",
-                    "description": "The email address associated with your Greenely account"
-                },
-                "password": {
-                    "name": "Password",
-                    "description": "The password associated with your Greenely account"
-                },
-                "output_json": {
-                    "name": "Output JSON",
-                    "description": "Whether to output the facilities as JSON"
-                }
-            }
-        }
     }
 }

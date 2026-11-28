@@ -318,15 +318,6 @@ def _install_ha_stubs() -> None:
     ep_mod.AddEntitiesCallback = object  # type: ignore[attr-defined]
     sys.modules["homeassistant.helpers.entity_platform"] = ep_mod
 
-    cv_mod = types.ModuleType("homeassistant.helpers.config_validation")
-    cv_mod.string = str  # type: ignore[attr-defined]
-    cv_mod.boolean = bool  # type: ignore[attr-defined]
-    sys.modules["homeassistant.helpers.config_validation"] = cv_mod
-
-    notify_mod = types.ModuleType("homeassistant.components.notify")
-    notify_mod.DOMAIN = "notify"  # type: ignore[attr-defined]
-    sys.modules["homeassistant.components.notify"] = notify_mod
-
     if "voluptuous" not in sys.modules:
         vol_mod = types.ModuleType("voluptuous")
 
@@ -782,8 +773,6 @@ class TestSensorsAndApi(unittest.TestCase):
     def test_setup_entry_creates_only_yesterday_usage_and_prices_sensors(self) -> None:
         hass = HomeAssistant()
         hass.config_entries = MagicMock()
-        hass.services = MagicMock()
-        hass.services.has_service.return_value = True
 
         added_entities: list = []
 

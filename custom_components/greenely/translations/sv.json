@@ -39,22 +39,5 @@
                 "title": "Greenely-inställningar"
             }
         }
-    },
-    "services": {
-        "fetch_facilities": {
-            "name": "Hämta anläggningar",
-            "description": "Hämta anläggnings-ID från Greenely och skicka ut formaterade detaljer i en notis. Alternativt kan hela förfrågan skrivas i JSON-format.",
-            "fields": {
-                "email": {
-                    "description": "Emailadressen som är kopplad till ditt Greenely-konto."
-                },
-                "password": {
-                    "description": "Lösenordet som är kopplat till ditt Greenely-konto."
-                },
-                "output_json": {
-                    "description": "Skriv ut anläggningarna i json."
-                }
-            }
-        }
     }
 }

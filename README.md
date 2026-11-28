@@ -51,18 +51,6 @@ The integration fetches completed hours through today whenever Greenely publishe
 
 You can also visualize daily, weekly, or monthly bars on any regular dashboard using Home Assistant's built-in **Statistics Graph Card** with `greenely:<facility_id>_electricity_consumption` and `stat_types: [change]`.
 
-## Actions / Services
-### `greenely.fetch_facilities`
-Fetches all facilities linked to your Greenely account and displays their IDs and addresses in a persistent notification.
-
-```yaml
-action: greenely.fetch_facilities
-data:
-  email: user@example.com
-  password: password
-  output_json: false
-```
-
 ## Debug logging
 Add this to `configuration.yaml` to enable debug logging:
 
