@@ -1,7 +1,6 @@
 # Greenely
 ![GitHub release (latest by date)](https://img.shields.io/github/v/release/lroguet/ha-greenely-integration?color=pink&style=for-the-badge)
 ![GitHub last commit](https://img.shields.io/github/last-commit/lroguet/ha-greenely-integration?color=pink&style=for-the-badge)
-[![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg?color=pink&style=for-the-badge)](https://github.com/hacs/integration)
 
 _Custom component to import hourly electricity usage, cost, and spot prices from [Greenely](https://www.greenely.se/) into [Home Assistant](https://www.home-assistant.io/)._
 
@@ -13,11 +12,12 @@ Because Greenely doesn't provide an open public API yet, this integration access
 - **Spot Price sensor (`sensor.greenely_prices`):** Live hourly electricity price (`SEK/kWh`) with today, tomorrow, and yesterday hourly schedules in attributes plus current month cost.
 
 ## Installation
-### HACS (recommended)
-1. Open **HACS** → **Integrations** → menu (`⋮`) → **Custom repositories**.
-2. Add `https://github.com/lroguet/ha-greenely-integration` as an **Integration**.
-3. Search for **Greenely** and click **Install**.
-4. Restart Home Assistant.
+### Home Assistant Marketplace (recommended)
+1. Open **Settings → Marketplace** in Home Assistant.
+2. In the top-right corner, select **Add from link**.
+3. Under **GitHub link**, enter `https://github.com/lroguet/ha-greenely-integration` (or `lroguet/ha-greenely-integration`) and click **Add**. *(If you haven't linked a GitHub account to Marketplace yet, Home Assistant will prompt you to sign in via GitHub.)*
+4. Select **Greenely** from your Marketplace list and click **Install**.
+5. Restart Home Assistant if prompted.
 
 ### Manual
 1. Copy `custom_components/greenely` into your `<config dir>/custom_components/` directory.
