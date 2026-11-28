@@ -37,7 +37,6 @@ Open **Settings → Devices & Services → Greenely → Configure**:
 | **Energy Dashboard statistics** | boolean | `true` | Imports hourly kWh consumption and cost into Home Assistant Long-Term Statistics and creates `sensor.greenely_yesterday_usage`. |
 | **Statistics backfill days** | number | `365` | Days of hourly history to backfill on first setup (subsequent refreshes only fetch new hours). |
 | **Price sensor** | boolean | `true` | Creates `sensor.greenely_prices` with live hourly spot price and daily schedules. |
-| **HomeKit compatible** | boolean | `false` | Formats the price sensor in `°C` (`öre/kWh`) for HomeKit compatibility. |
 
 ## Energy Dashboard
 When **Energy Dashboard statistics** is enabled (default), hourly consumption and cost are automatically imported as external statistics:

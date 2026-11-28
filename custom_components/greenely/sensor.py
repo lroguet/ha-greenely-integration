@@ -21,7 +21,6 @@ from . import GreenelyConfigEntry
 from .api import GreenelyApi
 from .const import (
     DOMAIN,
-    GREENELY_HOMEKIT_COMPATIBLE,
     GREENELY_PRICES,
     SENSOR_PRICES_NAME,
     SENSOR_YESTERDAY_USAGE_NAME,
@@ -51,7 +50,6 @@ async def async_setup_entry(
     """Set up sensors from a config entry."""
     runtime = config_entry.runtime_data
     facility_id = runtime.facility_id
-    homekit_compatible = config_entry.options.get(GREENELY_HOMEKIT_COMPATIBLE, False)
     prices_enabled = config_entry.options.get(
         GREENELY_PRICES,
         config_entry.data.get(GREENELY_PRICES, True),
@@ -73,7 +71,6 @@ async def async_setup_entry(
                 SENSOR_PRICES_NAME,
                 runtime.api,
                 facility_id,
-                homekit_compatible,
             )
         )
 
@@ -125,23 +122,19 @@ class GreenelyPricesSensor(SensorEntity):
 
     _attr_icon = "mdi:account-cash"
     _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_native_unit_of_measurement = "SEK/kWh"
 
     def __init__(
         self,
         name: str,
         api: GreenelyApi,
         facility_id: str,
-        homekit_compatible: bool,
     ) -> None:
         self._api = api
         self._facility_id = str(facility_id)
-        self._homekit_compatible = homekit_compatible
         self._attr_name = name
         self._attr_unique_id = f"{self._facility_id}_prices"
         self._attr_device_info = _greenely_device_info(self._facility_id)
-        self._attr_native_unit_of_measurement = (
-            "SEK/kWh" if not homekit_compatible else "°C"
-        )
         self._attr_native_value: float | int | None = 0
         self._state_attributes: dict[str, Any] = {}
 
@@ -208,7 +201,5 @@ class GreenelyPricesSensor(SensorEntity):
             new_point["price"] = 0
         return new_point
 
-    def format_price(self, price: float) -> float | int:
-        if self._homekit_compatible:
-            return round(price / 1000)
+    def format_price(self, price: float) -> float:
         return round(((price / 1000) / 100), 4)

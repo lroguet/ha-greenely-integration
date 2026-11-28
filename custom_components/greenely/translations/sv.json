@@ -32,7 +32,6 @@
             "init": {
                 "data": {
                     "energy_statistics": "Statistik för energidashboard",
-                    "homekit_compatible": "HomeKit kompatibel",
                     "prices": "Prissensor",
                     "statistics_backfill_days": "Historikdagar för statistik"
                 },

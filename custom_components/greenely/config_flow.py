@@ -23,7 +23,6 @@ from .const import (
     DOMAIN,
     GREENELY_ENERGY_STATISTICS,
     GREENELY_FACILITY_ID,
-    GREENELY_HOMEKIT_COMPATIBLE,
     GREENELY_PRICES,
     GREENELY_STATISTICS_BACKFILL_DAYS,
 )
@@ -241,12 +240,6 @@ class GreenelyOptionsFlow(OptionsFlow):
                 vol.Optional(
                     GREENELY_PRICES,
                     default=self._config_entry.options.get(GREENELY_PRICES, True),
-                ): bool,
-                vol.Optional(
-                    GREENELY_HOMEKIT_COMPATIBLE,
-                    default=self._config_entry.options.get(
-                        GREENELY_HOMEKIT_COMPATIBLE, False
-                    ),
                 ): bool,
             }
         )

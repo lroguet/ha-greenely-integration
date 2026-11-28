@@ -718,9 +718,7 @@ class TestSensorsAndApi(unittest.TestCase):
 
     def test_prices_sensor_attributes_and_state_class(self) -> None:
         api = MagicMock()
-        sensor = sensor_mod.GreenelyPricesSensor(
-            "Greenely Prices", api, "123", homekit_compatible=False
-        )
+        sensor = sensor_mod.GreenelyPricesSensor("Greenely Prices", api, "123")
         self.assertEqual(sensor.unique_id, "123_prices")
         self.assertEqual(sensor.state_class, "measurement")
         self.assertEqual(sensor.native_unit_of_measurement, "SEK/kWh")

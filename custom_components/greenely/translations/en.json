@@ -32,7 +32,6 @@
             "init": {
                 "data": {
                     "energy_statistics": "Energy Dashboard statistics",
-                    "homekit_compatible": "HomeKit compatible",
                     "prices": "Price sensor",
                     "statistics_backfill_days": "Statistics backfill days"
                 },

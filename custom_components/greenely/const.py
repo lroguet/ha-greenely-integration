@@ -7,7 +7,6 @@ SENSOR_PRICES_NAME = "Greenely Prices"
 
 GREENELY_PRICES = "prices"
 GREENELY_FACILITY_ID = "facility_id"
-GREENELY_HOMEKIT_COMPATIBLE = "homekit_compatible"
 GREENELY_ENERGY_STATISTICS = "energy_statistics"
 GREENELY_STATISTICS_BACKFILL_DAYS = "statistics_backfill_days"
 
