@@ -24,14 +24,10 @@ Because Greenely doesn't provide an open public API yet, this integration access
 2. Restart Home Assistant.
 
 ## Configuration
-Go to **Settings → Devices & Services → Add Integration** and search for **Greenely**.
+Go to **Settings → Devices & Services → Add Integration** and search for **Greenely**:
 
-### Initial setup
-| Key | Type | Description |
-| :--- | :--- | :--- |
-| **Email (Required)** | string | Your Greenely account email. |
-| **Password (Required)** | string | Your Greenely account password. |
-| **Facility ID (Optional)** | number | Optional facility ID if you have multiple properties. Use the `greenely.fetch_facilities` action to list your facility IDs. |
+1. Enter your Greenely **Email** and **Password**.
+2. Select the **Facility** you want to configure from the list fetched from your Greenely account (the primary facility is pre-selected; repeat setup if you want to add additional facilities).
 
 ### Options
 Open **Settings → Devices & Services → Greenely → Configure**:
@@ -43,7 +39,6 @@ Open **Settings → Devices & Services → Greenely → Configure**:
 | **Electricity production statistics (solar)** | boolean | `false` | Also imports hourly produced electricity (`greenely:<facility_id>_electricity_production`). |
 | **Price sensor** | boolean | `true` | Creates `sensor.greenely_prices` with live hourly spot price and daily schedules. |
 | **HomeKit compatible** | boolean | `false` | Formats the price sensor in `°C` (`öre/kWh`) for HomeKit compatibility. |
-| **Facility ID** | number | *(auto)* | Facility ID to monitor. |
 
 ## Energy Dashboard
 When **Energy Dashboard statistics** is enabled (default), hourly consumption and cost are automatically imported as external statistics:

@@ -6,16 +6,23 @@
         "error": {
             "cannot_connect": "Misslyckades att ansluta",
             "invalid_auth": "Felaktig autentisering",
+            "no_facilities": "Inga anläggningar hittades för detta Greenely-konto",
             "unknown": "Oväntat fel"
         },
         "step": {
+            "facility": {
+                "data": {
+                    "facility_id": "Anläggning"
+                },
+                "description": "Välj vilken Greenely-anläggning du vill konfigurera.",
+                "title": "Välj anläggning"
+            },
             "user": {
                 "data": {
                     "email": "Email",
-                    "password": "Password",
-                    "facility_id": "Anläggnings-ID"
+                    "password": "Password"
                 },
-                "description": "Konfigurera ditt Greenely-konto.",
+                "description": "Logga in med ditt Greenely-konto.",
                 "title": "Greenely"
             }
         }
@@ -26,7 +33,6 @@
                 "data": {
                     "electricity_production": "Statistik för producerad el (solceller)",
                     "energy_statistics": "Statistik för energidashboard",
-                    "facility_id": "Anläggnings-ID",
                     "homekit_compatible": "HomeKit kompatibel",
                     "prices": "Prissensor",
                     "statistics_backfill_days": "Historikdagar för statistik"

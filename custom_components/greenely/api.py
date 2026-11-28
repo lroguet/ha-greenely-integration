@@ -162,14 +162,14 @@ class GreenelyApi:
             _LOGGER.error("Failed to fetch facility id %s", result.reason_phrase)
         return None
 
-    def get_facility_ids(self) -> list[dict[str, Any]]:
-        """Fetch all facilities linked to this account."""
+    def get_facility_ids(self) -> list[dict[str, Any]] | None:
+        """Fetch all facilities linked to this account, or None on HTTP failure."""
         result = self._get(self._url_facilities_base)
         if result is not None and result.status_code == httpx.codes.ok:
             return result.json().get("data", [])
         if result is not None:
             _LOGGER.error("Failed to fetch facility ids %s", result)
-        return []
+        return None
 
     def check_auth(self) -> bool:
         """Check whether the JWT is valid, logging in if needed."""

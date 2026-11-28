@@ -41,7 +41,7 @@ async def async_setup_services(hass: HomeAssistant) -> None:
             )
 
         else:
-            facilityIds = await hass.async_add_executor_job(api.get_facility_ids)
+            facilityIds = await hass.async_add_executor_job(api.get_facility_ids) or []
             _LOGGER.info("Facilities fetched successfully")
 
             facilityIdsOutput = []

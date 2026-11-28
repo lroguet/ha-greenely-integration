@@ -6,16 +6,23 @@
         "error": {
             "cannot_connect": "Failed to connect",
             "invalid_auth": "Invalid authentication",
+            "no_facilities": "No facilities were found for this Greenely account",
             "unknown": "Unexpected error"
         },
         "step": {
+            "facility": {
+                "data": {
+                    "facility_id": "Facility"
+                },
+                "description": "Choose which Greenely facility to configure.",
+                "title": "Select Facility"
+            },
             "user": {
                 "data": {
                     "email": "Email",
-                    "password": "Password",
-                    "facility_id": "Facility ID"
+                    "password": "Password"
                 },
-                "description": "Setup your Greenely account.",
+                "description": "Sign in with your Greenely account.",
                 "title": "Greenely"
             }
         }
@@ -26,7 +33,6 @@
                 "data": {
                     "electricity_production": "Electricity production statistics (solar)",
                     "energy_statistics": "Energy Dashboard statistics",
-                    "facility_id": "Facility ID",
                     "homekit_compatible": "HomeKit compatible",
                     "prices": "Price sensor",
                     "statistics_backfill_days": "Statistics backfill days"

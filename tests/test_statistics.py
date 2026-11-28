@@ -90,7 +90,53 @@ def _install_ha_stubs() -> None:
         def __class_getitem__(cls, _item):
             return cls
 
+    class ConfigFlow:
+        def __init_subclass__(cls, *, domain=None, **kwargs):
+            super().__init_subclass__(**kwargs)
+            cls.domain = domain
+
+        def __init__(self):
+            self.hass = None
+            self.unique_id = None
+
+        async def async_set_unique_id(self, unique_id):
+            self.unique_id = unique_id
+
+        def _abort_if_unique_id_configured(self):
+            return None
+
+        def async_show_form(self, *, step_id, data_schema, errors=None):
+            return {
+                "type": "form",
+                "step_id": step_id,
+                "data_schema": data_schema,
+                "errors": errors or {},
+            }
+
+        def async_create_entry(self, *, title, data, options=None):
+            return {
+                "type": "create_entry",
+                "title": title,
+                "data": data,
+                "options": options,
+            }
+
+    class OptionsFlow:
+        def async_show_form(self, *, step_id, data_schema, errors=None):
+            return {
+                "type": "form",
+                "step_id": step_id,
+                "data_schema": data_schema,
+                "errors": errors or {},
+            }
+
+        def async_create_entry(self, *, title, data):
+            return {"type": "create_entry", "title": title, "data": data}
+
     ce_mod.ConfigEntry = ConfigEntry  # type: ignore[attr-defined]
+    ce_mod.ConfigFlow = ConfigFlow  # type: ignore[attr-defined]
+    ce_mod.ConfigFlowResult = dict  # type: ignore[attr-defined]
+    ce_mod.OptionsFlow = OptionsFlow  # type: ignore[attr-defined]
     sys.modules["homeassistant.config_entries"] = ce_mod
 
     # homeassistant.exceptions
@@ -283,9 +329,25 @@ def _install_ha_stubs() -> None:
 
     if "voluptuous" not in sys.modules:
         vol_mod = types.ModuleType("voluptuous")
+
+        class _Marker:
+            def __init__(self, schema, default=None):
+                self.schema = schema
+                self.default = default
+
+            def __hash__(self):
+                return hash((self.schema, self.default))
+
+            def __eq__(self, other):
+                return isinstance(other, _Marker) and (self.schema, self.default) == (
+                    other.schema,
+                    other.default,
+                )
+
         vol_mod.Schema = lambda x: x  # type: ignore[attr-defined]
-        vol_mod.Required = lambda x, **kw: x  # type: ignore[attr-defined]
-        vol_mod.Optional = lambda x, **kw: x  # type: ignore[attr-defined]
+        vol_mod.Required = lambda x, **kw: _Marker(x, kw.get("default"))  # type: ignore[attr-defined]
+        vol_mod.Optional = lambda x, **kw: _Marker(x, kw.get("default"))  # type: ignore[attr-defined]
+        vol_mod.In = lambda container: ("in", container)  # type: ignore[attr-defined]
         vol_mod.All = lambda *x: x  # type: ignore[attr-defined]
         vol_mod.Coerce = lambda x: x  # type: ignore[attr-defined]
         vol_mod.Range = lambda **kw: kw  # type: ignore[attr-defined]
@@ -298,6 +360,7 @@ from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 api_mod = importlib.import_module("custom_components.greenely.api")
+cf_mod = importlib.import_module("custom_components.greenely.config_flow")
 init_mod = importlib.import_module("custom_components.greenely")
 sensor_mod = importlib.import_module("custom_components.greenely.sensor")
 stats_mod = importlib.import_module("custom_components.greenely.statistics")
@@ -787,6 +850,103 @@ class TestSensorsAndApi(unittest.TestCase):
             for cb in unload_callbacks:
                 cb()
             self.assertEqual(len(coord._listeners), 0)
+
+
+class TestConfigFlow(unittest.TestCase):
+    """Tests for the two-step email/password -> facility selection config flow."""
+
+    def test_two_step_flow_fetches_facilities_and_creates_entry(self) -> None:
+        flow = cf_mod.GreenelyConfigFlow()
+        flow.hass = HomeAssistant()
+
+        fake_api = MagicMock()
+        fake_api.check_auth.return_value = True
+        fake_api.get_facility_ids.return_value = [
+            {
+                "id": 100,
+                "street": "Sommarstugan 4",
+                "zip_code": "123 45",
+                "city": "Gotland",
+                "is_primary": False,
+            },
+            {
+                "id": 200,
+                "street": "Storgatan 1",
+                "zip_code": "111 22",
+                "city": "Stockholm",
+                "is_primary": True,
+            },
+        ]
+
+        with patch.object(cf_mod, "GreenelyApi", return_value=fake_api):
+            step2 = asyncio.run(
+                flow.async_step_user(
+                    {"email": "user@example.com", "password": "secret"}
+                )
+            )
+
+        self.assertEqual(step2["type"], "form")
+        self.assertEqual(step2["step_id"], "facility")
+        # Verify primary facility is pre-selected and options include readable labels
+        (marker, validator), = step2["data_schema"].items()
+        self.assertEqual(marker.schema, "facility_id")
+        self.assertEqual(marker.default, "200")
+        self.assertEqual(
+            validator[1]["200"], "Storgatan 1, 111 22, Stockholm (200) (Primary)"
+        )
+        self.assertEqual(
+            validator[1]["100"], "Sommarstugan 4, 123 45, Gotland (100)"
+        )
+
+        # User selects facility 100
+        result = asyncio.run(flow.async_step_facility({"facility_id": "100"}))
+        self.assertEqual(result["type"], "create_entry")
+        self.assertEqual(flow.unique_id, "100")
+        self.assertEqual(result["title"], "Greenely (Sommarstugan 4)")
+        self.assertEqual(
+            result["data"],
+            {
+                "email": "user@example.com",
+                "password": "secret",
+                "facility_id": 100,
+            },
+        )
+        self.assertEqual(result["options"]["facility_id"], 100)
+        self.assertTrue(result["options"]["energy_statistics"])
+
+    def test_step_user_errors(self) -> None:
+        for auth_ok, facilities, expected_error in (
+            (False, [], "invalid_auth"),
+            (True, None, "cannot_connect"),
+            (True, [], "no_facilities"),
+        ):
+            flow = cf_mod.GreenelyConfigFlow()
+            flow.hass = HomeAssistant()
+            fake_api = MagicMock()
+            fake_api.check_auth.return_value = auth_ok
+            fake_api.get_facility_ids.return_value = facilities
+            with patch.object(cf_mod, "GreenelyApi", return_value=fake_api):
+                res = asyncio.run(
+                    flow.async_step_user({"email": "a@b.se", "password": "pw"})
+                )
+            self.assertEqual(res["type"], "form")
+            self.assertEqual(res["step_id"], "user")
+            self.assertEqual(res["errors"], {"base": expected_error})
+
+    def test_options_flow_preserves_facility_id(self) -> None:
+        entry = types.SimpleNamespace(
+            data={"email": "a@b.se", "password": "pw"},
+            options={"facility_id": 777, "prices": True},
+        )
+        opt_flow = cf_mod.GreenelyOptionsFlow(entry)
+        res = asyncio.run(
+            opt_flow.async_step_init(
+                {"energy_statistics": True, "statistics_backfill_days": 180, "prices": False}
+            )
+        )
+        self.assertEqual(res["type"], "create_entry")
+        self.assertEqual(res["data"]["facility_id"], 777)
+        self.assertFalse(res["data"]["prices"])
 
 
 if __name__ == "__main__":
