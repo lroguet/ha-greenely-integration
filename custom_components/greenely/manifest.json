@@ -3,8 +3,7 @@
   "name": "Greenely Sensors",
   "codeowners": ["@linsvensson"],
   "config_flow": true,
-  "dependencies": [],
-
+  "dependencies": ["recorder"],
   "documentation": "https://github.com/linsvensson/sensor.greenely",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/linsvensson/sensor.greenely/issues",

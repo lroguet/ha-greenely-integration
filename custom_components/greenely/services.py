@@ -23,6 +23,8 @@ SERVICE_FETCH_FACILITIES_SCHEMA = vol.Schema(
 
 async def async_setup_services(hass: HomeAssistant) -> None:
     """Set up services for the Greenely integration."""
+    if hass.services.has_service(DOMAIN, SERVICE_FETCH_FACILITIES):
+        return
 
     async def async_fetch_facilities(call: ServiceCall):
         """Service to fetch facility id."""

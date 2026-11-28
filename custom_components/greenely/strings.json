@@ -25,6 +25,8 @@
       "init": {
         "title": "Manage Sensors",
         "data": {
+          "energy_statistics": "Energy Dashboard statistics",
+          "statistics_backfill_days": "Statistics backfill days",
           "prices": "Price sensor",
           "daily_usage": "Daily usage sensor",
           "hourly_usage": "Hourly usage sensor",

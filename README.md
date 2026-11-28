@@ -41,6 +41,8 @@ key | type | description
 ### Options variables
 key | type | description
 :--- | :--- | :---
+**Energy Dashboard statistics (Optional)** | boolean | Automatically imports hourly kWh consumption (and production, if enabled) into Home Assistant Long-Term Statistics for the native Energy Dashboard (`greenely:<facility_id>_electricity_consumption`). Default `true`.
+**Statistics backfill days (Optional)** | number | Number of days of historical hourly statistics to backfill on first setup. Subsequent refreshes only fetch new days. Default `365`.
 **Prices (Optional)** | boolean | Creates a sensor showing price data in kr/kWh. Default `true`.
 **Daily usage sensor (Optional)** | boolean | Creates a sensor showing daily usage data. The state of this sensor is yesterday's total usage. Default `true`.
 **Hourly usage sensor (Optional)** | boolean | Creates a sensor showing yesterday's hourly usage data. Default `false`.
@@ -52,6 +54,15 @@ key | type | description
 **Hourly offset days (Optional)** | number | How many days ago you want the hourly data from. Default `1` (yesterday's data).
 **Homekit compatible (Optional)** | boolean | If you're using Homekit and need the current price data in the format `x.x °C`, enable this. Default `false`.
 **Facility ID (Optional)** | string | If you have more than one facility and know the facility ID you want data from, put it here.  Note: The facility ids can be fetch using the service call greenely.fetch_factilites, this will output a notification displaying the facilities for your account.
+
+## Energy Dashboard
+When **Energy Dashboard statistics** is enabled (default), the integration automatically imports finalized hourly kWh data directly into Home Assistant's Long-Term Statistics (using external statistics—no helpers or Spook required):
+1. Open **Settings → Dashboards → Energy**.
+2. Under **Electricity grid → Grid consumption**, click **Add consumption**.
+3. Select **Greenely `<facility_id>` Electricity Consumption** (`greenely:<facility_id>_electricity_consumption`).
+4. *(Optional)* If you have solar panels and enabled **Daily produced electricity sensor**, add **Greenely `<facility_id>` Electricity Production** (`greenely:<facility_id>_electricity_production`) under **Return to grid**.
+
+Because Greenely reports finalized meter data from your grid operator with a ~1-day delay, **Today** will remain empty until tomorrow's data arrives, while **Yesterday**, **Week**, **Month**, and **Year** views populate automatically with hourly bars.
 
 ## Services
 **Fetch factilites**

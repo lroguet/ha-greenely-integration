@@ -20,6 +20,10 @@ GREENELY_TIME_FORMAT = "time_format"
 GREENELY_HOURLY_OFFSET_DAYS = "hourly_offset_days"
 GREENELY_FACILITY_ID = "facility_id"
 GREENELY_HOMEKIT_COMPATIBLE = "homekit_compatible"
+GREENELY_ENERGY_STATISTICS = "energy_statistics"
+GREENELY_STATISTICS_BACKFILL_DAYS = "statistics_backfill_days"
+
+DEFAULT_STATISTICS_BACKFILL_DAYS = 365
 
 
 GREENELY_SOLD = "sold"
