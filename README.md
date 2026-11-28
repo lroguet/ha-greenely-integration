@@ -1,7 +1,7 @@
-# sensor.greenely
-![GitHub release (latest by date)](https://img.shields.io/github/v/release/linsvensson/sensor.greenely?color=pink&style=for-the-badge)
-![GitHub last commit](https://img.shields.io/github/last-commit/linsvensson/sensor.greenely?color=pink&style=for-the-badge)    
-[![hacs_badge](https://img.shields.io/badge/HACS-Default-41BDF5.svg?color=pink&style=for-the-badge)](https://github.com/hacs/integration)
+# Greenely
+![GitHub release (latest by date)](https://img.shields.io/github/v/release/lroguet/ha-greenely-integration?color=pink&style=for-the-badge)
+![GitHub last commit](https://img.shields.io/github/last-commit/lroguet/ha-greenely-integration?color=pink&style=for-the-badge)    
+[![hacs_badge](https://img.shields.io/badge/HACS-Custom-41BDF5.svg?color=pink&style=for-the-badge)](https://github.com/hacs/integration)
 
 _Custom component to get usage data and prices from [Greenely](https://www.greenely.se/) for [Home Assistant](https://www.home-assistant.io/)._
 
@@ -56,13 +56,14 @@ key | type | description
 **Facility ID (Optional)** | string | If you have more than one facility and know the facility ID you want data from, put it here.  Note: The facility ids can be fetch using the service call greenely.fetch_factilites, this will output a notification displaying the facilities for your account.
 
 ## Energy Dashboard
-When **Energy Dashboard statistics** is enabled (default), the integration automatically imports finalized hourly kWh data directly into Home Assistant's Long-Term Statistics (using external statistics—no helpers or Spook required):
+When **Energy Dashboard statistics** is enabled (default), the integration automatically imports finalized hourly kWh consumption and electricity cost data directly into Home Assistant's Long-Term Statistics (using external statistics—no helpers or Spook required):
 1. Open **Settings → Dashboards → Energy**.
 2. Under **Electricity grid → Grid consumption**, click **Add consumption**.
 3. Select **Greenely `<facility_id>` Electricity Consumption** (`greenely:<facility_id>_electricity_consumption`).
-4. *(Optional)* If you have solar panels and enabled **Daily produced electricity sensor**, add **Greenely `<facility_id>` Electricity Production** (`greenely:<facility_id>_electricity_production`) under **Return to grid**.
+4. Under **Track total costs**, select **Use an entity tracking the total costs** and choose **Greenely `<facility_id>` Electricity Cost** (`greenely:<facility_id>_electricity_cost`). *(Do not select `sensor.greenely_prices` here—that entity reports the live spot rate in `SEK/kWh`, not cumulative total cost.)*
+5. *(Optional)* If you have solar panels and enabled **Daily produced electricity sensor**, add **Greenely `<facility_id>` Electricity Production** (`greenely:<facility_id>_electricity_production`) under **Return to grid**.
 
-Because Greenely reports finalized meter data from your grid operator with a ~1-day delay, **Today** will remain empty until tomorrow's data arrives, while **Yesterday**, **Week**, **Month**, and **Year** views populate automatically with hourly bars.
+The integration fetches completed hours through today whenever Greenely publishes them (skipping the in-progress current hour and any unreported/null hours). If your grid operator only delivers meter readings to Greenely the following day, **Today** will stay blank until tomorrow's readings arrive, while **Yesterday**, **Week**, **Month**, and **Year** views populate automatically with hourly bars.
 
 ## Services
 **Fetch factilites**

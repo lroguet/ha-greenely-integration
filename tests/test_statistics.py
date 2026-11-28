@@ -73,6 +73,8 @@ def _install_ha_stubs() -> None:
     core_mod = types.ModuleType("homeassistant.core")
 
     class HomeAssistant:
+        config = types.SimpleNamespace(currency="SEK")
+
         async def async_add_executor_job(self, func, *args):
             return func(*args)
 
@@ -315,6 +317,43 @@ class TestStatisticsHelpers(unittest.TestCase):
         self.assertEqual(meta["mean_type"], 0)
         self.assertNotIn("has_mean", meta)
 
+    def test_build_cost_metadata_modern(self) -> None:
+        meta = stats_mod.build_cost_metadata(
+            "greenely:123_electricity_cost",
+            "Greenely 123 Electricity Cost",
+            currency="SEK",
+        )
+        self.assertEqual(meta["source"], "greenely")
+        self.assertEqual(meta["statistic_id"], "greenely:123_electricity_cost")
+        self.assertEqual(meta["unit_of_measurement"], "SEK")
+        self.assertIsNone(meta["unit_class"])
+        self.assertTrue(meta["has_sum"])
+        self.assertEqual(meta["mean_type"], 0)
+        self.assertNotIn("has_mean", meta)
+
+    def test_parse_hourly_cost_entries_allows_negative_spot_prices(self) -> None:
+        response = {
+            "0": {"localtime": "2026-11-27 00:00", "cost": 150000},  # 1.50 SEK
+            "1": {"localtime": "2026-11-27 01:00", "cost": -25000},  # -0.25 SEK
+            "2": {"localtime": "2026-11-27 02:00", "cost": None},
+        }
+        entries = stats_mod.parse_hourly_entries(
+            response,
+            "cost",
+            STOCKHOLM,
+            scale_divisor=stats_mod.COST_SCALE_DIVISOR,
+            allow_negative=True,
+        )
+        self.assertEqual(
+            entries,
+            [
+                (datetime(2026, 11, 26, 23, 0, tzinfo=UTC), 1.5),
+                (datetime(2026, 11, 27, 0, 0, tzinfo=UTC), -0.25),
+            ],
+        )
+        rows = stats_mod.build_statistic_data(entries, None, 0.0)
+        self.assertEqual(rows[-1]["sum"], 1.25)
+
     def test_parse_hourly_entries_dst_spring_and_fall(self) -> None:
         response = {
             "0": {"localtime": "2026-03-29 01:00", "usage": 817},
@@ -399,14 +438,19 @@ class TestStatisticsCoordinator(unittest.TestCase):
         def fake_get_usage(start: date, end: date, hourly: bool):
             self.assertTrue(hourly)
             requested_chunks.append((start, end))
-            if end == date(2026, 11, 28):
+            if end == date(2026, 11, 29):
                 return {
-                    "0": {"localtime": "2026-11-27 22:00", "usage": 1000},
-                    "1": {"localtime": "2026-11-27 23:00", "usage": 2500},
+                    "0": {"localtime": "2026-11-28 12:00", "usage": 1000},
+                    "1": {"localtime": "2026-11-28 13:00", "usage": 2500},
+                    # In-progress current hour (14:00 CET at 14:51) must be excluded:
+                    "2": {"localtime": "2026-11-28 14:00", "usage": 400},
+                    # Future hour must be excluded:
+                    "3": {"localtime": "2026-11-28 15:00", "usage": None},
                 }
             return {}
 
         api.get_usage.side_effect = fake_get_usage
+        api.get_cost.return_value = {}
 
         coord = stats_mod.GreenelyStatisticsCoordinator(
             hass=hass,
@@ -416,7 +460,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
             include_production=False,
         )
 
-        fixed_now = datetime(2026, 11, 28, 14, 0, tzinfo=STOCKHOLM)
+        fixed_now = datetime(2026, 11, 28, 14, 51, tzinfo=STOCKHOLM)
         add_mock = MagicMock()
 
         with (
@@ -426,19 +470,21 @@ class TestStatisticsCoordinator(unittest.TestCase):
         ):
             asyncio.run(coord._async_update_data())
 
-        # 365 days split into 5 chunks of <= 90 days
+        # 366-day range (Nov 28 2025 -> Nov 29 2026) split into 5 chunks of <= 90 days
         self.assertEqual(len(requested_chunks), 5)
         self.assertEqual(requested_chunks[0][0], date(2025, 11, 28))
-        self.assertEqual(requested_chunks[-1][1], date(2026, 11, 28))
+        self.assertEqual(requested_chunks[-1][1], date(2026, 11, 29))
 
         add_mock.assert_called_once()
         _, metadata, rows = add_mock.call_args.args
         self.assertEqual(metadata["statistic_id"], "greenely:999_electricity_consumption")
-        self.assertEqual(len(rows), 3)  # anchor + 22:00 + 23:00
+        # Anchor + 12:00 + 13:00 (14:00 in-progress excluded!)
+        self.assertEqual(len(rows), 3)
+        self.assertEqual(rows[-1]["start"], datetime(2026, 11, 28, 12, 0, tzinfo=UTC))
         self.assertEqual(rows[-1]["sum"], 3.5)
 
-        # Second refresh same day: last_stats already reaches Nov 27 23:00 CET
-        # -> should skip calling Greenely API altogether!
+        # Second refresh in the same hour: last_stats already reaches 13:00 CET
+        # (current completed hour before 14:51 CET) -> skips calling Greenely API!
         api.get_usage.reset_mock()
         add_mock.reset_mock()
         last_ts = rows[-1]["start"].timestamp()
@@ -494,6 +540,9 @@ class TestStatisticsCoordinator(unittest.TestCase):
         api.get_usage.return_value = {
             "0": {"localtime": "2026-11-27 12:00", "usage": 1500}
         }
+        api.get_cost.return_value = {
+            "0": {"localtime": "2026-11-27 12:00", "cost": 225000}
+        }
         api.get_produced_electricity.return_value = {
             "0": {"localtime": "2026-11-27 12:00", "value": 3200}
         }
@@ -516,16 +565,50 @@ class TestStatisticsCoordinator(unittest.TestCase):
         ):
             asyncio.run(coord._async_update_data())
 
-        self.assertEqual(add_mock.call_count, 2)
+        self.assertEqual(add_mock.call_count, 3)
         stat_ids = [call.args[1]["statistic_id"] for call in add_mock.call_args_list]
         self.assertEqual(
             stat_ids,
             [
                 "greenely:42_electricity_consumption",
+                "greenely:42_electricity_cost",
                 "greenely:42_electricity_production",
             ],
         )
-        self.assertEqual(add_mock.call_args_list[1].args[2][-1]["sum"], 3.2)
+        self.assertEqual(add_mock.call_args_list[1].args[2][-1]["sum"], 2.25)
+        self.assertEqual(add_mock.call_args_list[2].args[2][-1]["sum"], 3.2)
+
+    def test_cost_fetch_failure_does_not_break_consumption_sync(self) -> None:
+        hass = HomeAssistant()
+        api = MagicMock()
+        api.check_auth.return_value = True
+        api.get_usage.return_value = {
+            "0": {"localtime": "2026-11-27 12:00", "usage": 1500}
+        }
+        api.get_cost.return_value = None
+
+        coord = stats_mod.GreenelyStatisticsCoordinator(
+            hass=hass,
+            api=api,
+            facility_id="42",
+            backfill_days=7,
+        )
+
+        fixed_now = datetime(2026, 11, 28, 14, 0, tzinfo=STOCKHOLM)
+        add_mock = MagicMock()
+
+        with (
+            patch.object(stats_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(stats_mod, "get_last_statistics", return_value={}),
+            patch.object(stats_mod, "async_add_external_statistics", add_mock),
+        ):
+            asyncio.run(coord._async_update_data())
+
+        add_mock.assert_called_once()
+        self.assertEqual(
+            add_mock.call_args.args[1]["statistic_id"],
+            "greenely:42_electricity_consumption",
+        )
 
 
 class TestSensorsAndApi(unittest.TestCase):
@@ -574,6 +657,21 @@ class TestSensorsAndApi(unittest.TestCase):
         called_url = mock_get.call_args.args[0]
         self.assertIn("?from=2026-03-05&to=2026-03-09&resolution=hourly", called_url)
 
+    def test_api_get_cost_falls_back_without_operation_sum(self) -> None:
+        client = api_mod.GreenelyApi("user@example.com", "secret")
+        client.set_facility_id("555")
+        bad = MagicMock(status_code=400, text="bad request")
+        ok = MagicMock(status_code=200)
+        ok.json.return_value = {"data": {"0": {"localtime": "2026-03-05 00:00", "cost": 100000}}}
+        with patch.object(client, "_get", side_effect=[bad, ok]) as mock_get:
+            res = client.get_cost(date(2026, 3, 5), date(2026, 3, 6), True)
+        self.assertIn("0", res)
+        self.assertEqual(mock_get.call_count, 2)
+        self.assertIn("unit=currency&operation=sum", mock_get.call_args_list[0].args[0])
+        self.assertTrue(
+            mock_get.call_args_list[1].args[0].endswith("resolution=hourly&unit=currency")
+        )
+
     def test_setup_entry_registers_coordinator_listener_and_cleans_up(self) -> None:
         hass = HomeAssistant()
         hass.config_entries = MagicMock()
@@ -607,6 +705,7 @@ class TestSensorsAndApi(unittest.TestCase):
         fake_api = MagicMock()
         fake_api.check_auth.return_value = True
         fake_api.get_usage.return_value = {}
+        fake_api.get_cost.return_value = {}
 
         with (
             patch.object(init_mod, "GreenelyApi", return_value=fake_api),

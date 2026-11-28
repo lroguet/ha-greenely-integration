@@ -107,6 +107,38 @@ class GreenelyApi:
             _LOGGER.error("Failed to fetch usage data, %s", response.text)
         return None
 
+    def get_cost(
+        self, startDate: date | datetime, endDate: date | datetime, showHourly: bool
+    ):
+        """Fetch consumption cost data (in 1/100,000 of local currency)."""
+        start = f"?from={startDate.strftime('%Y-%m-%d')}"
+        end = f"&to={endDate.strftime('%Y-%m-%d')}"
+        resolution = "hourly" if showHourly else "daily"
+        base_url = (
+            self._url_facilities_base
+            + self._facility_id
+            + "/consumption"
+            + start
+            + end
+            + "&resolution="
+            + resolution
+            + "&unit=currency"
+        )
+        urls = [base_url + "&operation=sum"]
+        if showHourly:
+            urls.append(base_url)
+
+        last_response = None
+        for url in urls:
+            response = self._get(url)
+            if response is not None and response.status_code == httpx.codes.ok:
+                return response.json().get("data", {})
+            last_response = response
+
+        if last_response is not None:
+            _LOGGER.error("Failed to fetch cost data, %s", last_response.text)
+        return None
+
     def get_facility_id(self):
         result = self._get(self._url_facilities_base)
         if result is not None and result.status_code == httpx.codes.ok:

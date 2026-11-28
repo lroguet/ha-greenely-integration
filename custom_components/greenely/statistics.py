@@ -39,7 +39,11 @@ _LOGGER = logging.getLogger(__name__)
 STATISTICS_UPDATE_INTERVAL = timedelta(hours=1)
 MAX_FETCH_CHUNK_DAYS = 90
 CONSUMPTION_STATISTIC_SUFFIX = "electricity_consumption"
+COST_STATISTIC_SUFFIX = "electricity_cost"
 PRODUCTION_STATISTIC_SUFFIX = "electricity_production"
+ENERGY_SCALE_DIVISOR = 1000.0
+COST_SCALE_DIVISOR = 100000.0
+DEFAULT_CURRENCY = "SEK"
 
 
 def sanitize_facility_id(facility_id: str | int) -> str:
@@ -72,6 +76,30 @@ def build_energy_metadata(statistic_id: str, name: str) -> StatisticMetaData:
         source=DOMAIN,
         statistic_id=statistic_id,
         unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
+    )
+
+
+def build_cost_metadata(
+    statistic_id: str, name: str, currency: str = DEFAULT_CURRENCY
+) -> StatisticMetaData:
+    """Build modern (and backward-compatible) StatisticMetaData for currency cost sums."""
+    if StatisticMeanType is not None:
+        return StatisticMetaData(
+            mean_type=StatisticMeanType.NONE,
+            has_sum=True,
+            name=name,
+            source=DOMAIN,
+            statistic_id=statistic_id,
+            unit_class=None,
+            unit_of_measurement=currency,
+        )
+    return StatisticMetaData(  # type: ignore[typeddict-unknown-key,typeddict-item]
+        has_mean=False,
+        has_sum=True,
+        name=name,
+        source=DOMAIN,
+        statistic_id=statistic_id,
+        unit_of_measurement=currency,
     )
 
 
@@ -128,8 +156,10 @@ def parse_hourly_entries(
     response: dict[str, Any] | list[dict[str, Any]] | None,
     value_key: str,
     local_tz: tzinfo,
+    scale_divisor: float = ENERGY_SCALE_DIVISOR,
+    allow_negative: bool = False,
 ) -> list[tuple[datetime, float]]:
-    """Parse Greenely hourly API data into sorted, deduplicated (utc_start, kwh) pairs.
+    """Parse Greenely hourly API data into sorted, deduplicated (utc_start, value) pairs.
 
     Handles both unambiguous UTC keys/fields and naive localtime strings (including
     European DST spring-forward gaps and fall-back repeated hours). Skips incomplete
@@ -186,15 +216,17 @@ def parse_hourly_entries(
             continue
 
         try:
-            kwh = float(raw_value) / 1000.0
+            scaled_value = float(raw_value) / scale_divisor
         except (TypeError, ValueError):
             continue
 
-        if kwh < 0:
-            _LOGGER.debug("Skipping negative Greenely %s value: %s", value_key, kwh)
+        if not allow_negative and scaled_value < 0:
+            _LOGGER.debug(
+                "Skipping negative Greenely %s value: %s", value_key, scaled_value
+            )
             continue
 
-        by_utc[dt_utc] = kwh
+        by_utc[dt_utc] = scaled_value
 
     return sorted(by_utc.items(), key=lambda pair: pair[0])
 
@@ -203,16 +235,15 @@ def build_statistic_data(
     entries: list[tuple[datetime, float]],
     last_start_ts: int | None,
     last_sum: float,
+    max_start_utc: datetime | None = None,
 ) -> list[StatisticData]:
-    """Convert hourly (utc_start, kwh) entries into monotonic StatisticData rows."""
-    if last_start_ts is not None:
-        new_entries = [
-            (dt_utc, kwh)
-            for dt_utc, kwh in entries
-            if int(dt_utc.timestamp()) > last_start_ts
-        ]
-    else:
-        new_entries = list(entries)
+    """Convert hourly (utc_start, delta) entries into cumulative StatisticData rows."""
+    new_entries = [
+        (dt_utc, delta)
+        for dt_utc, delta in entries
+        if (last_start_ts is None or int(dt_utc.timestamp()) > last_start_ts)
+        and (max_start_utc is None or dt_utc < max_start_utc)
+    ]
 
     if not new_entries:
         return []
@@ -231,8 +262,8 @@ def build_statistic_data(
     else:
         running_sum = float(last_sum)
 
-    for dt_utc, kwh in new_entries:
-        running_sum = round(running_sum + kwh, 6)
+    for dt_utc, delta in new_entries:
+        running_sum = round(running_sum + delta, 6)
         stats.append(
             StatisticData(
                 start=dt_utc,
@@ -268,7 +299,7 @@ def _extract_last_stat(
 
 
 class GreenelyStatisticsCoordinator(DataUpdateCoordinator[None]):
-    """Coordinator that imports Greenely hourly energy data into HA Long-Term Statistics."""
+    """Coordinator that imports Greenely hourly energy and cost data into HA LTS."""
 
     def __init__(
         self,
@@ -292,37 +323,66 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[None]):
         self._include_production = include_production
 
     async def _async_update_data(self) -> None:
-        """Fetch new hourly usage (and optional solar production) and push external stats."""
+        """Fetch new hourly usage, cost, and optional solar production into HA LTS."""
         if not await self.hass.async_add_executor_job(self._api.check_auth):
             raise UpdateFailed("Unable to authenticate with Greenely API")
 
+        consumption_id = make_statistic_id(
+            self._facility_id, CONSUMPTION_STATISTIC_SUFFIX
+        )
         await self._async_sync_series(
-            statistic_id=make_statistic_id(
-                self._facility_id, CONSUMPTION_STATISTIC_SUFFIX
+            metadata=build_energy_metadata(
+                consumption_id,
+                f"Greenely {self._facility_id} Electricity Consumption",
             ),
-            name=f"Greenely {self._facility_id} Electricity Consumption",
             fetch_fn=self._api.get_usage,
             value_key="usage",
+            scale_divisor=ENERGY_SCALE_DIVISOR,
+            allow_negative=False,
         )
 
-        if self._include_production:
+        currency = getattr(getattr(self.hass, "config", None), "currency", None)
+        cost_id = make_statistic_id(self._facility_id, COST_STATISTIC_SUFFIX)
+        try:
             await self._async_sync_series(
-                statistic_id=make_statistic_id(
-                    self._facility_id, PRODUCTION_STATISTIC_SUFFIX
+                metadata=build_cost_metadata(
+                    cost_id,
+                    f"Greenely {self._facility_id} Electricity Cost",
+                    currency=currency or DEFAULT_CURRENCY,
                 ),
-                name=f"Greenely {self._facility_id} Electricity Production",
+                fetch_fn=self._api.get_cost,
+                value_key="cost",
+                scale_divisor=COST_SCALE_DIVISOR,
+                allow_negative=True,
+            )
+        except UpdateFailed as err:
+            _LOGGER.warning("Skipping Greenely electricity cost statistics: %s", err)
+
+        if self._include_production:
+            production_id = make_statistic_id(
+                self._facility_id, PRODUCTION_STATISTIC_SUFFIX
+            )
+            await self._async_sync_series(
+                metadata=build_energy_metadata(
+                    production_id,
+                    f"Greenely {self._facility_id} Electricity Production",
+                ),
                 fetch_fn=self._api.get_produced_electricity,
                 value_key="value",
+                scale_divisor=ENERGY_SCALE_DIVISOR,
+                allow_negative=False,
             )
 
     async def _async_sync_series(
         self,
-        statistic_id: str,
-        name: str,
+        metadata: StatisticMetaData,
         fetch_fn: Callable[[date, date, bool], dict[str, Any] | None],
         value_key: str,
+        scale_divisor: float = ENERGY_SCALE_DIVISOR,
+        allow_negative: bool = False,
     ) -> None:
-        """Synchronize a single hourly kWh series into HA external Long-Term Statistics."""
+        """Synchronize a single hourly series into HA external Long-Term Statistics."""
+        statistic_id = metadata["statistic_id"]
         last_stats = await get_instance(self.hass).async_add_executor_job(
             get_last_statistics,
             self.hass,
@@ -334,13 +394,18 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[None]):
         last_start_ts, last_sum = _extract_last_stat(last_stats, statistic_id)
 
         local_tz = dt_util.get_default_time_zone()
-        local_today_midnight = dt_util.now(local_tz).replace(
-            hour=0, minute=0, second=0, microsecond=0
+        now_local = dt_util.now(local_tz)
+        current_hour_utc = now_local.astimezone(UTC).replace(
+            minute=0, second=0, microsecond=0
         )
-        end_date = local_today_midnight.date()
+        local_today = now_local.date()
+        # Request through tomorrow (exclusive) so any completed hours Greenely
+        # already has for today are included; build_statistic_data enforces
+        # dt_utc < current_hour_utc so in-progress/future hours are never written.
+        end_date = local_today + timedelta(days=1)
 
         if last_start_ts is None:
-            start_date = end_date - timedelta(days=self._backfill_days)
+            start_date = local_today - timedelta(days=self._backfill_days)
             _LOGGER.info(
                 "Backfilling %s days of Greenely statistics for %s (%s -> %s)",
                 self._backfill_days,
@@ -352,10 +417,11 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[None]):
             next_expected_utc = datetime.fromtimestamp(
                 last_start_ts, tz=UTC
             ) + timedelta(hours=1)
-            if next_expected_utc >= local_today_midnight.astimezone(UTC):
+            if next_expected_utc >= current_hour_utc:
                 _LOGGER.debug(
-                    "Greenely statistics for %s are already up to date through yesterday",
+                    "Greenely statistics for %s are already up to date through %s",
                     statistic_id,
+                    current_hour_utc - timedelta(hours=1),
                 )
                 return
             last_local_date = datetime.fromtimestamp(last_start_ts, tz=local_tz).date()
@@ -367,20 +433,24 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[None]):
             end_date=end_date,
             value_key=value_key,
             local_tz=local_tz,
+            scale_divisor=scale_divisor,
+            allow_negative=allow_negative,
         )
 
-        stats = build_statistic_data(entries, last_start_ts, last_sum)
+        stats = build_statistic_data(
+            entries, last_start_ts, last_sum, max_start_utc=current_hour_utc
+        )
         if not stats:
             _LOGGER.debug("No new finalized hourly entries found for %s", statistic_id)
             return
 
-        metadata = build_energy_metadata(statistic_id, name)
         async_add_external_statistics(self.hass, metadata, stats)
         _LOGGER.debug(
-            "Imported %s hourly statistics entries for %s (latest sum: %.3f kWh)",
+            "Imported %s hourly statistics entries for %s (latest sum: %.3f %s)",
             len(stats),
             statistic_id,
             stats[-1]["sum"],
+            metadata.get("unit_of_measurement", ""),
         )
 
     async def _async_fetch_chunked_hourly(
@@ -390,6 +460,8 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[None]):
         end_date: date,
         value_key: str,
         local_tz: tzinfo,
+        scale_divisor: float = ENERGY_SCALE_DIVISOR,
+        allow_negative: bool = False,
     ) -> list[tuple[datetime, float]]:
         """Fetch hourly data in bounded date chunks and merge chronologically."""
         merged: dict[datetime, float] = {}
@@ -404,8 +476,14 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[None]):
                 raise UpdateFailed(
                     f"Failed to fetch Greenely hourly data for {chunk_start} -> {chunk_end}"
                 )
-            for dt_utc, kwh in parse_hourly_entries(response, value_key, local_tz):
-                merged[dt_utc] = kwh
+            for dt_utc, val in parse_hourly_entries(
+                response,
+                value_key,
+                local_tz,
+                scale_divisor=scale_divisor,
+                allow_negative=allow_negative,
+            ):
+                merged[dt_utc] = val
             chunk_start = chunk_end
 
         return sorted(merged.items(), key=lambda pair: pair[0])
