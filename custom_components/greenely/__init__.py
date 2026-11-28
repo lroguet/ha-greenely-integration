@@ -13,6 +13,7 @@ from .api import GreenelyApi
 from .const import (
     DEFAULT_STATISTICS_BACKFILL_DAYS,
     GREENELY_DAILY_PRODUCED_ELECTRICITY,
+    GREENELY_ELECTRICITY_PRODUCTION,
     GREENELY_ENERGY_STATISTICS,
     GREENELY_FACILITY_ID,
     GREENELY_STATISTICS_BACKFILL_DAYS,
@@ -62,6 +63,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
 
     api.set_facility_id(facility_id)
 
+    include_production = entry.options.get(
+        GREENELY_ELECTRICITY_PRODUCTION,
+        entry.options.get(GREENELY_DAILY_PRODUCED_ELECTRICITY, False),
+    )
+
     statistics_coordinator: GreenelyStatisticsCoordinator | None = None
     if entry.options.get(GREENELY_ENERGY_STATISTICS, True):
         statistics_coordinator = GreenelyStatisticsCoordinator(
@@ -72,14 +78,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
                 GREENELY_STATISTICS_BACKFILL_DAYS,
                 DEFAULT_STATISTICS_BACKFILL_DAYS,
             ),
-            include_production=entry.options.get(
-                GREENELY_DAILY_PRODUCED_ELECTRICITY, False
-            ),
+            include_production=include_production,
             config_entry=entry,
         )
         # Keep a lightweight listener registered so DataUpdateCoordinator keeps
-        # its periodic hourly refresh timer active even without CoordinatorEntities.
+        # its periodic hourly refresh timer active even if sensors are disabled.
         entry.async_on_unload(statistics_coordinator.async_add_listener(lambda: None))
+        await statistics_coordinator.async_refresh()
 
     entry.runtime_data = GreenelyData(
         api=api,
@@ -89,10 +94,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
     entry.async_on_unload(entry.add_update_listener(async_update_options))
 
     await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
-
-    if statistics_coordinator is not None:
-        await statistics_coordinator.async_refresh()
-
     await async_setup_services(hass)
     return True
 

@@ -24,28 +24,21 @@
         "step": {
             "init": {
                 "data": {
-                    "daily_produced_electricity": "Daily produced electricity sensor",
-                    "daily_usage": "Daily usage sensor",
-                    "date_format": "Date format",
+                    "electricity_production": "Electricity production statistics (solar)",
                     "energy_statistics": "Energy Dashboard statistics",
                     "facility_id": "Facility ID",
                     "homekit_compatible": "HomeKit compatible",
-                    "hourly_offset_days": "Hourly offset days",
-                    "hourly_usage": "Hourly usage sensor",
                     "prices": "Price sensor",
-                    "produced_electricity_days": "Produced electricity days",
-                    "statistics_backfill_days": "Statistics backfill days",
-                    "time_format": "Time format",
-                    "usage_days": "Usage days"
+                    "statistics_backfill_days": "Statistics backfill days"
                 },
-                "title": "Manage Sensors"
+                "title": "Greenely Options"
             }
         }
     },
     "services": {
         "fetch_facilities": {
             "name": "Fetch Facilities",
-            "description": "Fetches the facility IDs from Greenely and outputs the formated details in a notification. Optionally, the complete output can also be sent in JSON format.",
+            "description": "Fetches the facility IDs from Greenely and outputs the formatted details in a notification. Optionally, the complete output can also be sent in JSON format.",
             "fields": {
                 "email": {
                     "name": "Email",

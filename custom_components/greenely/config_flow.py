@@ -18,23 +18,16 @@ from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 
 from .api import GreenelyApi
-
 from .const import (
     DEFAULT_STATISTICS_BACKFILL_DAYS,
     DOMAIN,
     GREENELY_DAILY_PRODUCED_ELECTRICITY,
-    GREENELY_DAILY_USAGE,
-    GREENELY_DATE_FORMAT,
+    GREENELY_ELECTRICITY_PRODUCTION,
     GREENELY_ENERGY_STATISTICS,
     GREENELY_FACILITY_ID,
     GREENELY_HOMEKIT_COMPATIBLE,
-    GREENELY_HOURLY_OFFSET_DAYS,
-    GREENELY_HOURLY_USAGE,
     GREENELY_PRICES,
-    GREENELY_PRODUCED_ELECTRICITY_DAYS,
     GREENELY_STATISTICS_BACKFILL_DAYS,
-    GREENELY_TIME_FORMAT,
-    GREENELY_USAGE_DAYS,
 )
 
 _LOGGER = logging.getLogger(__name__)
@@ -51,7 +44,7 @@ STEP_USER_DATA_SCHEMA = vol.Schema(
 class Greenelyhub:
     """Class to authenticate with the host."""
 
-    def __init__(self, hass: HomeAssistant, email: str, password: str):
+    def __init__(self, hass: HomeAssistant, email: str, password: str) -> None:
         self.hass = hass
         self.email = email
         self.password = password
@@ -66,22 +59,19 @@ class Greenelyhub:
 
 
 async def validate_input(hass: HomeAssistant, data: dict[str, Any]) -> dict[str, Any]:
-    """Validate the user input allows us to connect.
-
-    Data has the keys from STEP_USER_DATA_SCHEMA with values provided by the user.
-    """
-
+    """Validate the user input allows us to connect."""
     hub = Greenelyhub(hass, data[CONF_EMAIL], data[CONF_PASSWORD])
 
     if not await hub.authenticate():
         raise InvalidAuth
 
-    facilityId = data.get(GREENELY_FACILITY_ID, await hub.get_facility_id())
+    facility_id = data.get(GREENELY_FACILITY_ID)
+    if facility_id is None:
+        facility_id = await hub.get_facility_id()
 
-    # Return info that you want to store in the config entry.
     return {
-        "title": f"Greenely Facility {facilityId}",
-        "facility_id": facilityId,
+        "title": f"Greenely Facility {facility_id}",
+        "facility_id": facility_id,
     }
 
 
@@ -98,7 +88,6 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
         """Create the options flow."""
         return GreenelyOptionsFlow(config_entry)
 
-
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -114,9 +103,10 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "unknown"
             else:
                 options = {
-                    GREENELY_DAILY_USAGE: True,
                     GREENELY_ENERGY_STATISTICS: True,
                     GREENELY_STATISTICS_BACKFILL_DAYS: DEFAULT_STATISTICS_BACKFILL_DAYS,
+                    GREENELY_ELECTRICITY_PRODUCTION: False,
+                    GREENELY_PRICES: True,
                     GREENELY_FACILITY_ID: info["facility_id"],
                 }
                 return self.async_create_entry(
@@ -131,25 +121,28 @@ class ConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class GreenelyOptionsFlow(OptionsFlow):
-    """Handle a option flow for Greenely."""
+    """Handle an options flow for Greenely."""
 
     def __init__(self, config_entry: ConfigEntry) -> None:
         """Initialize Greenely options flow."""
         self._config_entry = config_entry
-
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Manage the Greenely options."""
         if user_input is not None:
-            return self.async_create_entry(title="Manage Sensors", data=user_input)
+            return self.async_create_entry(title="Manage Greenely", data=user_input)
 
         return self.async_show_form(
             step_id="init", data_schema=self._get_options_schema()
         )
 
-    def _get_options_schema(self):
+    def _get_options_schema(self) -> vol.Schema:
+        production_default = self._config_entry.options.get(
+            GREENELY_ELECTRICITY_PRODUCTION,
+            self._config_entry.options.get(GREENELY_DAILY_PRODUCED_ELECTRICITY, False),
+        )
         schema: dict[Any, Any] = {
             vol.Optional(
                 GREENELY_ENERGY_STATISTICS,
@@ -165,51 +158,13 @@ class GreenelyOptionsFlow(OptionsFlow):
                 ),
             ): vol.All(vol.Coerce(int), vol.Range(min=1, max=3650)),
             vol.Optional(
+                GREENELY_ELECTRICITY_PRODUCTION,
+                default=production_default,
+            ): bool,
+            vol.Optional(
                 GREENELY_PRICES,
                 default=self._config_entry.options.get(GREENELY_PRICES, True),
             ): bool,
-            vol.Optional(
-                GREENELY_DAILY_USAGE,
-                default=self._config_entry.options.get(GREENELY_DAILY_USAGE, True),
-            ): bool,
-            vol.Optional(
-                GREENELY_HOURLY_USAGE,
-                default=self._config_entry.options.get(GREENELY_HOURLY_USAGE, False),
-            ): bool,
-            vol.Optional(
-                GREENELY_DAILY_PRODUCED_ELECTRICITY,
-                default=self._config_entry.options.get(
-                    GREENELY_DAILY_PRODUCED_ELECTRICITY, False
-                ),
-            ): bool,
-            vol.Optional(
-                GREENELY_USAGE_DAYS,
-                default=self._config_entry.options.get(GREENELY_USAGE_DAYS, 10),
-            ): int,
-            vol.Optional(
-                GREENELY_PRODUCED_ELECTRICITY_DAYS,
-                default=self._config_entry.options.get(
-                    GREENELY_PRODUCED_ELECTRICITY_DAYS, 10
-                ),
-            ): int,
-            vol.Optional(
-                GREENELY_DATE_FORMAT,
-                default=self._config_entry.options.get(
-                    GREENELY_DATE_FORMAT, "%b %d %Y"
-                ),
-            ): str,
-            vol.Optional(
-                GREENELY_TIME_FORMAT,
-                default=self._config_entry.options.get(
-                    GREENELY_TIME_FORMAT, "%H:%M"
-                ),
-            ): str,
-            vol.Optional(
-                GREENELY_HOURLY_OFFSET_DAYS,
-                default=self._config_entry.options.get(
-                    GREENELY_HOURLY_OFFSET_DAYS, 1
-                ),
-            ): int,
             vol.Optional(
                 GREENELY_HOMEKIT_COMPATIBLE,
                 default=self._config_entry.options.get(

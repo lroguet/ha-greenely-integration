@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
 import logging
 import re
@@ -13,6 +14,7 @@ from homeassistant.components.recorder.models import StatisticData, StatisticMet
 from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
     get_last_statistics,
+    statistics_during_period,
 )
 from homeassistant.const import UnitOfEnergy
 from homeassistant.core import HomeAssistant
@@ -44,6 +46,14 @@ PRODUCTION_STATISTIC_SUFFIX = "electricity_production"
 ENERGY_SCALE_DIVISOR = 1000.0
 COST_SCALE_DIVISOR = 100000.0
 DEFAULT_CURRENCY = "SEK"
+
+
+@dataclass
+class GreenelyStatisticsData:
+    """Summary metrics derived from Greenely hourly statistics."""
+
+    yesterday_usage_kwh: float | None = None
+    yesterday_date: date | None = None
 
 
 def sanitize_facility_id(facility_id: str | int) -> str:
@@ -275,6 +285,22 @@ def build_statistic_data(
     return stats
 
 
+def sum_entries_for_local_date(
+    entries: list[tuple[datetime, float]],
+    target_date: date,
+    local_tz: tzinfo,
+) -> float | None:
+    """Sum hourly kWh entries that fall on target_date in local_tz."""
+    matching = [
+        val
+        for dt_utc, val in entries
+        if dt_utc.astimezone(local_tz).date() == target_date
+    ]
+    if not matching:
+        return None
+    return round(sum(matching), 3)
+
+
 def _extract_last_stat(
     last_stats: dict[str, list[dict[str, Any]]],
     statistic_id: str,
@@ -298,7 +324,7 @@ def _extract_last_stat(
     return last_start_ts, last_sum
 
 
-class GreenelyStatisticsCoordinator(DataUpdateCoordinator[None]):
+class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData]):
     """Coordinator that imports Greenely hourly energy and cost data into HA LTS."""
 
     def __init__(
@@ -322,23 +348,34 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[None]):
         self._backfill_days = max(1, int(backfill_days))
         self._include_production = include_production
 
-    async def _async_update_data(self) -> None:
+    async def _async_update_data(self) -> GreenelyStatisticsData:
         """Fetch new hourly usage, cost, and optional solar production into HA LTS."""
         if not await self.hass.async_add_executor_job(self._api.check_auth):
             raise UpdateFailed("Unable to authenticate with Greenely API")
 
+        local_tz = dt_util.get_default_time_zone()
+        now_local = dt_util.now(local_tz)
+        yesterday_local = now_local.date() - timedelta(days=1)
+
         consumption_id = make_statistic_id(
             self._facility_id, CONSUMPTION_STATISTIC_SUFFIX
         )
-        await self._async_sync_series(
+        consumption_entries = await self._async_sync_series(
             metadata=build_energy_metadata(
                 consumption_id,
                 f"Greenely {self._facility_id} Electricity Consumption",
             ),
-            fetch_fn=self._api.get_usage,
+            fetch_fn=self._api.get_hourly_usage,
             value_key="usage",
             scale_divisor=ENERGY_SCALE_DIVISOR,
             allow_negative=False,
+        )
+
+        yesterday_kwh = await self._async_resolve_yesterday_usage(
+            consumption_id=consumption_id,
+            fetched_entries=consumption_entries,
+            yesterday_local=yesterday_local,
+            local_tz=local_tz,
         )
 
         currency = getattr(getattr(self.hass, "config", None), "currency", None)
@@ -350,7 +387,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[None]):
                     f"Greenely {self._facility_id} Electricity Cost",
                     currency=currency or DEFAULT_CURRENCY,
                 ),
-                fetch_fn=self._api.get_cost,
+                fetch_fn=self._api.get_hourly_cost,
                 value_key="cost",
                 scale_divisor=COST_SCALE_DIVISOR,
                 allow_negative=True,
@@ -367,21 +404,89 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[None]):
                     production_id,
                     f"Greenely {self._facility_id} Electricity Production",
                 ),
-                fetch_fn=self._api.get_produced_electricity,
+                fetch_fn=self._api.get_hourly_production,
                 value_key="value",
                 scale_divisor=ENERGY_SCALE_DIVISOR,
                 allow_negative=False,
             )
 
+        return GreenelyStatisticsData(
+            yesterday_usage_kwh=yesterday_kwh,
+            yesterday_date=yesterday_local,
+        )
+
+    async def _async_resolve_yesterday_usage(
+        self,
+        consumption_id: str,
+        fetched_entries: list[tuple[datetime, float]] | None,
+        yesterday_local: date,
+        local_tz: tzinfo,
+    ) -> float | None:
+        """Compute yesterday's total kWh from fetched hourly data or recorder LTS."""
+        if fetched_entries is not None:
+            from_entries = sum_entries_for_local_date(
+                fetched_entries, yesterday_local, local_tz
+            )
+            if from_entries is not None:
+                return from_entries
+
+        if (
+            self.data is not None
+            and self.data.yesterday_date == yesterday_local
+            and self.data.yesterday_usage_kwh is not None
+        ):
+            return self.data.yesterday_usage_kwh
+
+        # Fallback to Home Assistant's recorder DB when API polling was skipped
+        # (e.g. right after a restart when today's completed hours are already stored).
+        start_local = datetime(
+            yesterday_local.year,
+            yesterday_local.month,
+            yesterday_local.day,
+            tzinfo=local_tz,
+        )
+        end_local = start_local + timedelta(days=1)
+        try:
+            period_stats = await get_instance(self.hass).async_add_executor_job(
+                statistics_during_period,
+                self.hass,
+                start_local.astimezone(UTC),
+                end_local.astimezone(UTC),
+                {consumption_id},
+                "day",
+                None,
+                {"change"},
+            )
+        except Exception as err:  # pragma: no cover - defensive recorder guard
+            _LOGGER.debug(
+                "Unable to read yesterday usage from recorder for %s: %s",
+                consumption_id,
+                err,
+            )
+            return None
+
+        rows = period_stats.get(consumption_id) if period_stats else None
+        if not rows:
+            return None
+        changes = [
+            float(row["change"])
+            for row in rows
+            if isinstance(row.get("change"), (int, float))
+        ]
+        return round(sum(changes), 3) if changes else None
+
     async def _async_sync_series(
         self,
         metadata: StatisticMetaData,
-        fetch_fn: Callable[[date, date, bool], dict[str, Any] | None],
+        fetch_fn: Callable[[date, date], dict[str, Any] | None],
         value_key: str,
         scale_divisor: float = ENERGY_SCALE_DIVISOR,
         allow_negative: bool = False,
-    ) -> None:
-        """Synchronize a single hourly series into HA external Long-Term Statistics."""
+    ) -> list[tuple[datetime, float]] | None:
+        """Synchronize a single hourly series into HA external Long-Term Statistics.
+
+        Returns the fetched (utc_start, value) entries, or None if already up to date.
+        """
         statistic_id = metadata["statistic_id"]
         last_stats = await get_instance(self.hass).async_add_executor_job(
             get_last_statistics,
@@ -423,7 +528,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[None]):
                     statistic_id,
                     current_hour_utc - timedelta(hours=1),
                 )
-                return
+                return None
             last_local_date = datetime.fromtimestamp(last_start_ts, tz=local_tz).date()
             start_date = last_local_date - timedelta(days=1)
 
@@ -442,7 +547,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[None]):
         )
         if not stats:
             _LOGGER.debug("No new finalized hourly entries found for %s", statistic_id)
-            return
+            return entries
 
         async_add_external_statistics(self.hass, metadata, stats)
         _LOGGER.debug(
@@ -452,10 +557,11 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[None]):
             stats[-1]["sum"],
             metadata.get("unit_of_measurement", ""),
         )
+        return entries
 
     async def _async_fetch_chunked_hourly(
         self,
-        fetch_fn: Callable[[date, date, bool], dict[str, Any] | None],
+        fetch_fn: Callable[[date, date], dict[str, Any] | None],
         start_date: date,
         end_date: date,
         value_key: str,
@@ -470,7 +576,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[None]):
         while chunk_start < end_date:
             chunk_end = min(chunk_start + timedelta(days=MAX_FETCH_CHUNK_DAYS), end_date)
             response = await self.hass.async_add_executor_job(
-                fetch_fn, chunk_start, chunk_end, True
+                fetch_fn, chunk_start, chunk_end
             )
             if response is None:
                 raise UpdateFailed(

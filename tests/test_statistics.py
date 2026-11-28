@@ -1,9 +1,9 @@
-"""Unit tests for Greenely native Long-Term Statistics and refactored sensors."""
+"""Unit tests for Greenely hourly Long-Term Statistics, sensors, and API client."""
 
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, date, datetime, timedelta
+from datetime import UTC, date, datetime
 from enum import IntEnum
 import importlib
 from pathlib import Path
@@ -154,6 +154,7 @@ def _install_ha_stubs() -> None:
     rec_stats = types.ModuleType("homeassistant.components.recorder.statistics")
     rec_stats.async_add_external_statistics = MagicMock()  # type: ignore[attr-defined]
     rec_stats.get_last_statistics = MagicMock(return_value={})  # type: ignore[attr-defined]
+    rec_stats.statistics_during_period = MagicMock(return_value={})  # type: ignore[attr-defined]
     sys.modules["homeassistant.components.recorder.statistics"] = rec_stats
 
     # homeassistant.helpers.update_coordinator
@@ -174,6 +175,7 @@ def _install_ha_stubs() -> None:
             self.name = name
             self.update_interval = update_interval
             self.config_entry = config_entry
+            self.data = None
             self._listeners = []
 
         def async_add_listener(self, update_callback):
@@ -186,13 +188,22 @@ def _install_ha_stubs() -> None:
             return _remove
 
         async def async_refresh(self):
-            return await self._async_update_data()
+            self.data = await self._async_update_data()
+            return self.data
 
         async def async_shutdown(self):
             return None
 
+    class CoordinatorEntity:
+        def __class_getitem__(cls, _item):
+            return cls
+
+        def __init__(self, coordinator):
+            self.coordinator = coordinator
+
     uc_coord.UpdateFailed = UpdateFailed  # type: ignore[attr-defined]
     uc_coord.DataUpdateCoordinator = DataUpdateCoordinator  # type: ignore[attr-defined]
+    uc_coord.CoordinatorEntity = CoordinatorEntity  # type: ignore[attr-defined]
     sys.modules["homeassistant.helpers.update_coordinator"] = uc_coord
 
     # homeassistant.components.sensor
@@ -214,6 +225,7 @@ def _install_ha_stubs() -> None:
         _attr_native_unit_of_measurement = None
         _attr_state_class = None
         _attr_native_value = None
+        _attr_device_info = None
 
         @property
         def name(self):
@@ -333,8 +345,8 @@ class TestStatisticsHelpers(unittest.TestCase):
 
     def test_parse_hourly_cost_entries_allows_negative_spot_prices(self) -> None:
         response = {
-            "0": {"localtime": "2026-11-27 00:00", "cost": 150000},  # 1.50 SEK
-            "1": {"localtime": "2026-11-27 01:00", "cost": -25000},  # -0.25 SEK
+            "0": {"localtime": "2026-11-27 00:00", "cost": 150000},
+            "1": {"localtime": "2026-11-27 01:00", "cost": -25000},
             "2": {"localtime": "2026-11-27 02:00", "cost": None},
         }
         entries = stats_mod.parse_hourly_entries(
@@ -377,6 +389,11 @@ class TestStatisticsHelpers(unittest.TestCase):
                 (datetime(2026, 10, 25, 2, 0, tzinfo=UTC), 1.4),
             ],
         )
+        # Verify summing all local hours on DST fall-back day (25h day)
+        self.assertEqual(
+            stats_mod.sum_entries_for_local_date(entries, date(2026, 10, 25), STOCKHOLM),
+            4.9,
+        )
 
     def test_parse_hourly_entries_epoch_and_iso_utc_keys(self) -> None:
         ts1 = int(datetime(2026, 10, 25, 0, 0, tzinfo=UTC).timestamp())
@@ -416,7 +433,6 @@ class TestStatisticsHelpers(unittest.TestCase):
         self.assertEqual(incremental[0]["start"], datetime(2025, 11, 28, 1, 0, tzinfo=UTC))
         self.assertEqual(incremental[0]["sum"], 2.665)
 
-        # Idempotent re-run returns empty list
         again = stats_mod.build_statistic_data(
             entries,
             int(incremental[-1]["start"].timestamp()),
@@ -426,31 +442,32 @@ class TestStatisticsHelpers(unittest.TestCase):
 
 
 class TestStatisticsCoordinator(unittest.TestCase):
-    """Tests for chunked backfill, up-to-date skip, incremental sync, and error safety."""
+    """Tests for chunked backfill, yesterday total, up-to-date skip, and errors."""
 
-    def test_initial_chunked_backfill_and_up_to_date_skip(self) -> None:
+    def test_initial_chunked_backfill_yesterday_total_and_up_to_date_skip(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
         api.check_auth.return_value = True
 
         requested_chunks: list[tuple[date, date]] = []
 
-        def fake_get_usage(start: date, end: date, hourly: bool):
-            self.assertTrue(hourly)
+        def fake_get_hourly_usage(start: date, end: date):
             requested_chunks.append((start, end))
             if end == date(2026, 11, 29):
                 return {
-                    "0": {"localtime": "2026-11-28 12:00", "usage": 1000},
-                    "1": {"localtime": "2026-11-28 13:00", "usage": 2500},
+                    "0": {"localtime": "2026-11-27 22:00", "usage": 1100},
+                    "1": {"localtime": "2026-11-27 23:00", "usage": 1400},
+                    "2": {"localtime": "2026-11-28 12:00", "usage": 1000},
+                    "3": {"localtime": "2026-11-28 13:00", "usage": 2500},
                     # In-progress current hour (14:00 CET at 14:51) must be excluded:
-                    "2": {"localtime": "2026-11-28 14:00", "usage": 400},
+                    "4": {"localtime": "2026-11-28 14:00", "usage": 400},
                     # Future hour must be excluded:
-                    "3": {"localtime": "2026-11-28 15:00", "usage": None},
+                    "5": {"localtime": "2026-11-28 15:00", "usage": None},
                 }
             return {}
 
-        api.get_usage.side_effect = fake_get_usage
-        api.get_cost.return_value = {}
+        api.get_hourly_usage.side_effect = fake_get_hourly_usage
+        api.get_hourly_cost.return_value = {}
 
         coord = stats_mod.GreenelyStatisticsCoordinator(
             hass=hass,
@@ -468,26 +485,42 @@ class TestStatisticsCoordinator(unittest.TestCase):
             patch.object(stats_mod, "get_last_statistics", return_value={}),
             patch.object(stats_mod, "async_add_external_statistics", add_mock),
         ):
-            asyncio.run(coord._async_update_data())
+            data = asyncio.run(coord.async_refresh())
 
         # 366-day range (Nov 28 2025 -> Nov 29 2026) split into 5 chunks of <= 90 days
         self.assertEqual(len(requested_chunks), 5)
         self.assertEqual(requested_chunks[0][0], date(2025, 11, 28))
         self.assertEqual(requested_chunks[-1][1], date(2026, 11, 29))
 
+        # Yesterday (Nov 27) total derived from hourly entries without extra API calls!
+        self.assertEqual(data.yesterday_date, date(2026, 11, 27))
+        self.assertEqual(data.yesterday_usage_kwh, 2.5)
+
         add_mock.assert_called_once()
         _, metadata, rows = add_mock.call_args.args
         self.assertEqual(metadata["statistic_id"], "greenely:999_electricity_consumption")
-        # Anchor + 12:00 + 13:00 (14:00 in-progress excluded!)
-        self.assertEqual(len(rows), 3)
+        # Anchor + Nov 27 (22:00, 23:00) + Nov 28 (12:00, 13:00); 14:00 excluded!
+        self.assertEqual(len(rows), 5)
         self.assertEqual(rows[-1]["start"], datetime(2026, 11, 28, 12, 0, tzinfo=UTC))
-        self.assertEqual(rows[-1]["sum"], 3.5)
+        self.assertEqual(rows[-1]["sum"], 6.0)
 
-        # Second refresh in the same hour: last_stats already reaches 13:00 CET
-        # (current completed hour before 14:51 CET) -> skips calling Greenely API!
-        api.get_usage.reset_mock()
+        # Fresh coordinator (simulating HA restart) when already caught up:
+        # skips API call AND falls back to recorder statistics_during_period for yesterday!
+        api.get_hourly_usage.reset_mock()
         add_mock.reset_mock()
         last_ts = rows[-1]["start"].timestamp()
+
+        fresh_coord = stats_mod.GreenelyStatisticsCoordinator(
+            hass=hass,
+            api=api,
+            facility_id="999",
+            backfill_days=365,
+        )
+        period_mock = MagicMock(
+            return_value={
+                "greenely:999_electricity_consumption": [{"change": 33.094}]
+            }
+        )
 
         with (
             patch.object(stats_mod.dt_util, "now", return_value=fixed_now),
@@ -496,22 +529,29 @@ class TestStatisticsCoordinator(unittest.TestCase):
                 "get_last_statistics",
                 return_value={
                     "greenely:999_electricity_consumption": [
-                        {"start": last_ts, "sum": 3.5}
+                        {"start": last_ts, "sum": 6.0}
                     ]
                 },
             ),
+            patch.object(stats_mod, "statistics_during_period", period_mock),
             patch.object(stats_mod, "async_add_external_statistics", add_mock),
         ):
-            asyncio.run(coord._async_update_data())
+            restarted_data = asyncio.run(fresh_coord.async_refresh())
 
-        api.get_usage.assert_not_called()
+        api.get_hourly_usage.assert_not_called()
         add_mock.assert_not_called()
+        period_mock.assert_called_once()
+        self.assertEqual(restarted_data.yesterday_usage_kwh, 33.094)
+        self.assertEqual(restarted_data.yesterday_date, date(2026, 11, 27))
 
     def test_failed_chunk_raises_update_failed_without_partial_write(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
         api.check_auth.return_value = True
-        api.get_usage.side_effect = [{"0": {"localtime": "2026-01-01 00:00", "usage": 500}}, None]
+        api.get_hourly_usage.side_effect = [
+            {"0": {"localtime": "2026-01-01 00:00", "usage": 500}},
+            None,
+        ]
 
         coord = stats_mod.GreenelyStatisticsCoordinator(
             hass=hass,
@@ -533,17 +573,17 @@ class TestStatisticsCoordinator(unittest.TestCase):
 
         add_mock.assert_not_called()
 
-    def test_solar_production_series_synced_when_enabled(self) -> None:
+    def test_solar_production_and_cost_synced_together(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
         api.check_auth.return_value = True
-        api.get_usage.return_value = {
+        api.get_hourly_usage.return_value = {
             "0": {"localtime": "2026-11-27 12:00", "usage": 1500}
         }
-        api.get_cost.return_value = {
+        api.get_hourly_cost.return_value = {
             "0": {"localtime": "2026-11-27 12:00", "cost": 225000}
         }
-        api.get_produced_electricity.return_value = {
+        api.get_hourly_production.return_value = {
             "0": {"localtime": "2026-11-27 12:00", "value": 3200}
         }
 
@@ -582,10 +622,10 @@ class TestStatisticsCoordinator(unittest.TestCase):
         hass = HomeAssistant()
         api = MagicMock()
         api.check_auth.return_value = True
-        api.get_usage.return_value = {
+        api.get_hourly_usage.return_value = {
             "0": {"localtime": "2026-11-27 12:00", "usage": 1500}
         }
-        api.get_cost.return_value = None
+        api.get_hourly_cost.return_value = None
 
         coord = stats_mod.GreenelyStatisticsCoordinator(
             hass=hass,
@@ -612,26 +652,34 @@ class TestStatisticsCoordinator(unittest.TestCase):
 
 
 class TestSensorsAndApi(unittest.TestCase):
-    """Tests for refactored SensorEntity classes and API fixes."""
+    """Tests for refactored SensorEntity classes, setup, and API methods."""
 
-    def test_usage_sensors_drop_invalid_legacy_attributes(self) -> None:
+    def test_yesterday_usage_sensor_reads_coordinator_data(self) -> None:
+        coord = MagicMock()
+        coord.data = stats_mod.GreenelyStatisticsData(
+            yesterday_usage_kwh=33.094,
+            yesterday_date=date(2026, 11, 27),
+        )
+        sensor = sensor_mod.GreenelyYesterdayUsageSensor(coord, "123")
+        self.assertEqual(sensor.unique_id, "123_yesterday_usage")
+        self.assertEqual(sensor.device_class, "energy")
+        self.assertEqual(sensor.native_unit_of_measurement, "kWh")
+        self.assertIsNone(sensor.state_class)
+        self.assertEqual(sensor.native_value, 33.094)
+        self.assertEqual(sensor.extra_state_attributes, {"date": "2026-11-27"})
+
+    def test_prices_sensor_attributes_and_state_class(self) -> None:
         api = MagicMock()
-        daily = sensor_mod.GreenelyDailyUsageSensor(
-            "Greenely Daily Usage", api, "123", 10, "%b %d %Y", "%H:%M"
+        sensor = sensor_mod.GreenelyPricesSensor(
+            "Greenely Prices", api, "123", homekit_compatible=False
         )
-        hourly = sensor_mod.GreenelyHourlyUsageSensor(
-            "Greenely Hourly Usage", api, "123", 1, "%b %d %Y", "%H:%M"
+        self.assertEqual(sensor.unique_id, "123_prices")
+        self.assertEqual(sensor.state_class, "measurement")
+        self.assertEqual(sensor.native_unit_of_measurement, "SEK/kWh")
+        point = sensor.make_attribute(
+            {"data": {"0": {"localtime": "2026-11-28 10:00", "price": 125000}}}, "0"
         )
-        produced = sensor_mod.GreenelyDailyProducedElecticitySensor(
-            "Greenely Daily Produced Electricity", api, "123", 10, "%b %d %Y", "%H:%M"
-        )
-
-        for entity in (daily, hourly, produced):
-            self.assertIsNone(entity.state_class)
-            self.assertEqual(entity.device_class, "energy")
-            self.assertEqual(entity.native_unit_of_measurement, "kWh")
-            self.assertNotIn("state_class", entity.extra_state_attributes)
-            self.assertNotIn("last_reset", entity.extra_state_attributes)
+        self.assertEqual(point, {"date": "2026-11-28", "time": "10:00", "price": 1.25})
 
     def test_api_get_facility_id_picks_primary(self) -> None:
         client = api_mod.GreenelyApi("user@example.com", "secret")
@@ -646,25 +694,27 @@ class TestSensorsAndApi(unittest.TestCase):
         with patch.object(client, "_get", return_value=fake_response):
             self.assertEqual(client.get_facility_id(), "222")
 
-    def test_api_get_usage_zero_pads_dates(self) -> None:
+    def test_api_get_hourly_usage_zero_pads_dates(self) -> None:
         client = api_mod.GreenelyApi("user@example.com", "secret")
         client.set_facility_id("555")
         fake_response = MagicMock()
         fake_response.status_code = 200
         fake_response.json.return_value = {"data": {}}
         with patch.object(client, "_get", return_value=fake_response) as mock_get:
-            client.get_usage(date(2026, 3, 5), date(2026, 3, 9), True)
+            client.get_hourly_usage(date(2026, 3, 5), date(2026, 3, 9))
         called_url = mock_get.call_args.args[0]
         self.assertIn("?from=2026-03-05&to=2026-03-09&resolution=hourly", called_url)
 
-    def test_api_get_cost_falls_back_without_operation_sum(self) -> None:
+    def test_api_get_hourly_cost_falls_back_without_operation_sum(self) -> None:
         client = api_mod.GreenelyApi("user@example.com", "secret")
         client.set_facility_id("555")
         bad = MagicMock(status_code=400, text="bad request")
         ok = MagicMock(status_code=200)
-        ok.json.return_value = {"data": {"0": {"localtime": "2026-03-05 00:00", "cost": 100000}}}
+        ok.json.return_value = {
+            "data": {"0": {"localtime": "2026-03-05 00:00", "cost": 100000}}
+        }
         with patch.object(client, "_get", side_effect=[bad, ok]) as mock_get:
-            res = client.get_cost(date(2026, 3, 5), date(2026, 3, 6), True)
+            res = client.get_hourly_cost(date(2026, 3, 5), date(2026, 3, 6))
         self.assertIn("0", res)
         self.assertEqual(mock_get.call_count, 2)
         self.assertIn("unit=currency&operation=sum", mock_get.call_args_list[0].args[0])
@@ -672,14 +722,18 @@ class TestSensorsAndApi(unittest.TestCase):
             mock_get.call_args_list[1].args[0].endswith("resolution=hourly&unit=currency")
         )
 
-    def test_setup_entry_registers_coordinator_listener_and_cleans_up(self) -> None:
+    def test_setup_entry_creates_only_yesterday_usage_and_prices_sensors(self) -> None:
         hass = HomeAssistant()
         hass.config_entries = MagicMock()
         hass.services = MagicMock()
         hass.services.has_service.return_value = True
 
-        async def _forward(_entry, _platforms):
-            return None
+        added_entities: list = []
+
+        async def _forward(entry, _platforms):
+            await sensor_mod.async_setup_entry(
+                hass, entry, lambda ents, _upd=False: added_entities.extend(ents)
+            )
 
         async def _unload(_entry, _platforms):
             return True
@@ -692,7 +746,11 @@ class TestSensorsAndApi(unittest.TestCase):
         class FakeEntry:
             entry_id = "entry_1"
             data = {"email": "a@b.se", "password": "pw", "facility_id": 1234}
-            options = {"energy_statistics": True, "statistics_backfill_days": 30}
+            options = {
+                "energy_statistics": True,
+                "statistics_backfill_days": 30,
+                "prices": True,
+            }
             runtime_data = None
 
             def async_on_unload(self, cb):
@@ -704,12 +762,13 @@ class TestSensorsAndApi(unittest.TestCase):
         entry = FakeEntry()
         fake_api = MagicMock()
         fake_api.check_auth.return_value = True
-        fake_api.get_usage.return_value = {}
-        fake_api.get_cost.return_value = {}
+        fake_api.get_hourly_usage.return_value = {}
+        fake_api.get_hourly_cost.return_value = {}
 
         with (
             patch.object(init_mod, "GreenelyApi", return_value=fake_api),
             patch.object(stats_mod, "get_last_statistics", return_value={}),
+            patch.object(stats_mod, "statistics_during_period", return_value={}),
             patch.object(stats_mod, "async_add_external_statistics"),
         ):
             ok = asyncio.run(init_mod.async_setup_entry(hass, entry))
@@ -718,6 +777,10 @@ class TestSensorsAndApi(unittest.TestCase):
             self.assertIsNotNone(coord)
             self.assertEqual(len(coord._listeners), 1)
             self.assertIs(coord.config_entry, entry)
+            self.assertEqual(
+                [type(e).__name__ for e in added_entities],
+                ["GreenelyYesterdayUsageSensor", "GreenelyPricesSensor"],
+            )
 
             unloaded = asyncio.run(init_mod.async_unload_entry(hass, entry))
             self.assertTrue(unloaded)

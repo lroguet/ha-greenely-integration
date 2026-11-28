@@ -1,9 +1,12 @@
-"""Greenely API"""
+"""Greenely API client."""
+
+from __future__ import annotations
 
 from datetime import date, datetime, timedelta
 import json
 import logging
 import threading
+from typing import Any
 
 import httpx
 
@@ -13,11 +16,12 @@ DEFAULT_TIMEOUT = 30.0
 
 
 class GreenelyApi:
-    def __init__(self, email, password):
+    """Client for the Greenely cloud API."""
+
+    def __init__(self, email: str, password: str) -> None:
         self._jwt = ""
         self._url_check_auth = "https://api2.greenely.com/v1/checkauth"
         self._url_login = "https://api2.greenely.com/v1/login"
-        self._url_data = "https://api2.greenely.com/v3/data/"
         self._url_facilities_base = "https://api2.greenely.com/v1/facilities/"
         self._headers = {
             "Accept-Language": "sv-SE",
@@ -30,7 +34,7 @@ class GreenelyApi:
         self._facility_id = "primary"
         self._auth_lock = threading.Lock()
 
-    def set_facility_id(self, facility_id) -> None:
+    def set_facility_id(self, facility_id: str | int) -> None:
         _LOGGER.debug("Setting facility id to %s", facility_id)
         self._facility_id = str(facility_id)
 
@@ -44,39 +48,33 @@ class GreenelyApi:
             _LOGGER.error("HTTP error fetching %s: %s", url, err)
             return None
 
-    def get_price_data(self):
+    def get_monthly_cost(self) -> dict[str, Any]:
+        """Fetch current month's daily cost summary for the price sensor."""
         today = datetime.today()
         next_month = (today.replace(day=1) + timedelta(days=32)).replace(day=1)
-        start = f"?from={today.strftime('%Y-%m')}-01"
-        end = f"&to={next_month.strftime('%Y-%m')}-01"
         url = (
-            self._url_facilities_base
-            + self._facility_id
-            + "/consumption"
-            + start
-            + end
-            + "&resolution=daily&unit=currency&operation=sum"
+            f"{self._url_facilities_base}{self._facility_id}/consumption"
+            f"?from={today.strftime('%Y-%m')}-01"
+            f"&to={next_month.strftime('%Y-%m')}-01"
+            "&resolution=daily&unit=currency&operation=sum"
         )
         response = self._get(url)
         if response is not None and response.status_code == httpx.codes.ok:
             return response.json().get("data", {})
         if response is not None:
-            _LOGGER.error("Failed to get price data, %s", response.text)
+            _LOGGER.error("Failed to get monthly cost data, %s", response.text)
         return {}
 
-    def get_spot_price(self):
+    def get_spot_price(self) -> dict[str, Any]:
+        """Fetch hourly electricity spot prices for yesterday, today, and tomorrow."""
         today = datetime.today()
         yesterday = today - timedelta(days=1)
         tomorrow = today + timedelta(days=2)
-        start = f"?from={yesterday.strftime('%Y-%m-%d')}"
-        end = f"&to={tomorrow.strftime('%Y-%m-%d')}"
         url = (
-            self._url_facilities_base
-            + self._facility_id
-            + "/spot-price"
-            + start
-            + end
-            + "&resolution=hourly"
+            f"{self._url_facilities_base}{self._facility_id}/spot-price"
+            f"?from={yesterday.strftime('%Y-%m-%d')}"
+            f"&to={tomorrow.strftime('%Y-%m-%d')}"
+            "&resolution=hourly"
         )
         response = self._get(url)
         if response is not None and response.status_code == httpx.codes.ok:
@@ -85,61 +83,66 @@ class GreenelyApi:
             _LOGGER.error("Failed to get spot price data, %s", response.text)
         return {}
 
-    def get_usage(
-        self, startDate: date | datetime, endDate: date | datetime, showHourly: bool
-    ):
-        start = f"?from={startDate.strftime('%Y-%m-%d')}"
-        end = f"&to={endDate.strftime('%Y-%m-%d')}"
-        resolution = "hourly" if showHourly else "daily"
+    def get_hourly_usage(
+        self, start_date: date | datetime, end_date: date | datetime
+    ) -> dict[str, Any] | None:
+        """Fetch hourly electricity consumption in Wh."""
         url = (
-            self._url_facilities_base
-            + self._facility_id
-            + "/consumption"
-            + start
-            + end
-            + "&resolution="
-            + resolution
+            f"{self._url_facilities_base}{self._facility_id}/consumption"
+            f"?from={start_date.strftime('%Y-%m-%d')}"
+            f"&to={end_date.strftime('%Y-%m-%d')}"
+            "&resolution=hourly"
         )
         response = self._get(url)
         if response is not None and response.status_code == httpx.codes.ok:
             return response.json().get("data", {})
         if response is not None:
-            _LOGGER.error("Failed to fetch usage data, %s", response.text)
+            _LOGGER.error("Failed to fetch hourly usage data, %s", response.text)
         return None
 
-    def get_cost(
-        self, startDate: date | datetime, endDate: date | datetime, showHourly: bool
-    ):
-        """Fetch consumption cost data (in 1/100,000 of local currency)."""
-        start = f"?from={startDate.strftime('%Y-%m-%d')}"
-        end = f"&to={endDate.strftime('%Y-%m-%d')}"
-        resolution = "hourly" if showHourly else "daily"
+    def get_hourly_cost(
+        self, start_date: date | datetime, end_date: date | datetime
+    ) -> dict[str, Any] | None:
+        """Fetch hourly electricity consumption cost (in 1/100,000 of local currency)."""
         base_url = (
-            self._url_facilities_base
-            + self._facility_id
-            + "/consumption"
-            + start
-            + end
-            + "&resolution="
-            + resolution
-            + "&unit=currency"
+            f"{self._url_facilities_base}{self._facility_id}/consumption"
+            f"?from={start_date.strftime('%Y-%m-%d')}"
+            f"&to={end_date.strftime('%Y-%m-%d')}"
+            "&resolution=hourly&unit=currency"
         )
-        urls = [base_url + "&operation=sum"]
-        if showHourly:
-            urls.append(base_url)
-
         last_response = None
-        for url in urls:
+        for url in (f"{base_url}&operation=sum", base_url):
             response = self._get(url)
             if response is not None and response.status_code == httpx.codes.ok:
                 return response.json().get("data", {})
             last_response = response
 
         if last_response is not None:
-            _LOGGER.error("Failed to fetch cost data, %s", last_response.text)
+            _LOGGER.error("Failed to fetch hourly cost data, %s", last_response.text)
         return None
 
-    def get_facility_id(self):
+    def get_hourly_production(
+        self, start_date: date | datetime, end_date: date | datetime
+    ) -> dict[str, Any] | None:
+        """Fetch hourly produced electricity (solar) in Wh."""
+        url = (
+            f"{self._url_facilities_base}{self._facility_id}/produced-electricity"
+            f"?from={start_date.strftime('%Y-%m-%d')}"
+            f"&to={end_date.strftime('%Y-%m-%d')}"
+            "&resolution=hourly"
+        )
+        _LOGGER.debug("Fetching hourly produced electricity from %s", url)
+        response = self._get(url)
+        if response is not None and response.status_code == httpx.codes.ok:
+            return response.json().get("data", {})
+        if response is not None:
+            _LOGGER.error(
+                "Failed to fetch hourly produced electricity data, %s", response.text
+            )
+        return None
+
+    def get_facility_id(self) -> str | None:
+        """Fetch the primary (or first) facility ID for this account."""
         result = self._get(self._url_facilities_base)
         if result is not None and result.status_code == httpx.codes.ok:
             data = result.json().get("data", [])
@@ -159,7 +162,8 @@ class GreenelyApi:
             _LOGGER.error("Failed to fetch facility id %s", result.reason_phrase)
         return None
 
-    def get_facility_ids(self):
+    def get_facility_ids(self) -> list[dict[str, Any]]:
+        """Fetch all facilities linked to this account."""
         result = self._get(self._url_facilities_base)
         if result is not None and result.status_code == httpx.codes.ok:
             return result.json().get("data", [])
@@ -167,35 +171,8 @@ class GreenelyApi:
             _LOGGER.error("Failed to fetch facility ids %s", result)
         return []
 
-    def get_produced_electricity(
-        self, startDate: date | datetime, endDate: date | datetime, showHourly: bool
-    ):
-        start = f"?from={startDate.strftime('%Y-%m-%d')}"
-        end = f"&to={endDate.strftime('%Y-%m-%d')}"
-        resolution = "hourly" if showHourly else "daily"
-        url = (
-            self._url_facilities_base
-            + self._facility_id
-            + "/produced-electricity"
-            + start
-            + end
-            + "&resolution="
-            + resolution
-        )
-        _LOGGER.debug("Fetching produced electricity from url, %s", url)
-        response = self._get(url)
-        if response is not None and response.status_code == httpx.codes.ok:
-            data = response.json().get("data", {})
-            _LOGGER.debug("Fetched data for produced electricity endpoint, %s", data)
-            return data
-        if response is not None:
-            _LOGGER.error(
-                "Failed to fetch produced electricity data, %s", response.text
-            )
-        return None
-
     def check_auth(self) -> bool:
-        """Check to see if our jwt is valid."""
+        """Check whether the JWT is valid, logging in if needed."""
         with self._auth_lock:
             result = self._get(self._url_check_auth)
             if result is not None and result.status_code == httpx.codes.ok:
