@@ -1,4 +1,4 @@
-"""The Greenely integration."""
+"""The Greenely Energy integration."""
 
 from __future__ import annotations
 

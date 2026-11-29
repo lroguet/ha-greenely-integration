@@ -64,8 +64,8 @@ def format_entry_title(facility: dict[str, Any]) -> str:
     facility_id = str(facility["id"])
     street = str(facility.get("street") or "").strip()
     if street:
-        return f"Greenely ({street})"
-    return f"Greenely Facility {facility_id}"
+        return f"Greenely Energy ({street})"
+    return f"Greenely Energy Facility {facility_id}"
 
 
 class GreenelyHub:
@@ -281,7 +281,7 @@ class GreenelyOptionsFlow(OptionsFlow):
                 data[GREENELY_FACILITY_ID] = self.config_entry.options[
                     GREENELY_FACILITY_ID
                 ]
-            return self.async_create_entry(title="Manage Greenely", data=data)
+            return self.async_create_entry(title="Manage Greenely Energy", data=data)
 
         return self.async_show_form(
             step_id="init", data_schema=self._get_options_schema()

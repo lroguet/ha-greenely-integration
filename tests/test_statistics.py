@@ -6,6 +6,7 @@ import asyncio
 from datetime import UTC, date, datetime
 from enum import IntEnum
 import importlib
+import json
 from pathlib import Path
 import sys
 import types
@@ -297,6 +298,8 @@ def _install_ha_stubs() -> None:
 
     class SensorEntity:
         _attr_name = None
+        _attr_has_entity_name = False
+        _attr_translation_key = None
         _attr_icon = None
         _attr_unique_id = None
         _attr_device_class = None
@@ -308,6 +311,14 @@ def _install_ha_stubs() -> None:
         @property
         def name(self):
             return self._attr_name
+
+        @property
+        def has_entity_name(self):
+            return self._attr_has_entity_name
+
+        @property
+        def translation_key(self):
+            return self._attr_translation_key
 
         @property
         def native_value(self):
@@ -383,12 +394,12 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
-api_mod = importlib.import_module("custom_components.greenely.api")
-cf_mod = importlib.import_module("custom_components.greenely.config_flow")
-init_mod = importlib.import_module("custom_components.greenely")
-prices_mod = importlib.import_module("custom_components.greenely.prices")
-sensor_mod = importlib.import_module("custom_components.greenely.sensor")
-stats_mod = importlib.import_module("custom_components.greenely.statistics")
+api_mod = importlib.import_module("custom_components.greenely_energy.api")
+cf_mod = importlib.import_module("custom_components.greenely_energy.config_flow")
+init_mod = importlib.import_module("custom_components.greenely_energy")
+prices_mod = importlib.import_module("custom_components.greenely_energy.prices")
+sensor_mod = importlib.import_module("custom_components.greenely_energy.sensor")
+stats_mod = importlib.import_module("custom_components.greenely_energy.statistics")
 
 
 class TestStatisticsHelpers(unittest.TestCase):
@@ -397,20 +408,22 @@ class TestStatisticsHelpers(unittest.TestCase):
     def test_sanitize_and_make_statistic_id(self) -> None:
         self.assertEqual(
             stats_mod.make_statistic_id("12345", "electricity_consumption"),
-            "greenely:12345_electricity_consumption",
+            "greenely_energy:12345_electricity_consumption",
         )
         self.assertEqual(
             stats_mod.make_statistic_id("My-Facility #1", "electricity_consumption"),
-            "greenely:my_facility_1_electricity_consumption",
+            "greenely_energy:my_facility_1_electricity_consumption",
         )
 
     def test_build_energy_metadata_modern(self) -> None:
         meta = stats_mod.build_energy_metadata(
-            "greenely:123_electricity_consumption",
-            "Greenely 123 Electricity Consumption",
+            "greenely_energy:123_electricity_consumption",
+            "Greenely Energy 123 Electricity Consumption",
         )
-        self.assertEqual(meta["source"], "greenely")
-        self.assertEqual(meta["statistic_id"], "greenely:123_electricity_consumption")
+        self.assertEqual(meta["source"], "greenely_energy")
+        self.assertEqual(
+            meta["statistic_id"], "greenely_energy:123_electricity_consumption"
+        )
         self.assertEqual(meta["unit_of_measurement"], "kWh")
         self.assertEqual(meta["unit_class"], "energy")
         self.assertTrue(meta["has_sum"])
@@ -419,12 +432,12 @@ class TestStatisticsHelpers(unittest.TestCase):
 
     def test_build_cost_metadata_modern(self) -> None:
         meta = stats_mod.build_cost_metadata(
-            "greenely:123_electricity_cost",
-            "Greenely 123 Electricity Cost",
+            "greenely_energy:123_electricity_cost",
+            "Greenely Energy 123 Electricity Cost",
             currency="SEK",
         )
-        self.assertEqual(meta["source"], "greenely")
-        self.assertEqual(meta["statistic_id"], "greenely:123_electricity_cost")
+        self.assertEqual(meta["source"], "greenely_energy")
+        self.assertEqual(meta["statistic_id"], "greenely_energy:123_electricity_cost")
         self.assertEqual(meta["unit_of_measurement"], "SEK")
         self.assertIsNone(meta["unit_class"])
         self.assertTrue(meta["has_sum"])
@@ -585,7 +598,9 @@ class TestStatisticsCoordinator(unittest.TestCase):
 
         add_mock.assert_called_once()
         _, metadata, rows = add_mock.call_args.args
-        self.assertEqual(metadata["statistic_id"], "greenely:999_electricity_consumption")
+        self.assertEqual(
+            metadata["statistic_id"], "greenely_energy:999_electricity_consumption"
+        )
         # Anchor + Nov 27 (22:00, 23:00) + Nov 28 (12:00, 13:00); 14:00 excluded!
         self.assertEqual(len(rows), 5)
         self.assertEqual(rows[-1]["start"], datetime(2026, 11, 28, 12, 0, tzinfo=UTC))
@@ -605,7 +620,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
         )
         period_mock = MagicMock(
             return_value={
-                "greenely:999_electricity_consumption": [{"change": 33.094}]
+                "greenely_energy:999_electricity_consumption": [{"change": 33.094}]
             }
         )
 
@@ -615,7 +630,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
                 stats_mod,
                 "get_last_statistics",
                 return_value={
-                    "greenely:999_electricity_consumption": [
+                    "greenely_energy:999_electricity_consumption": [
                         {"start": last_ts, "sum": 6.0}
                     ]
                 },
@@ -693,8 +708,8 @@ class TestStatisticsCoordinator(unittest.TestCase):
         self.assertEqual(
             stat_ids,
             [
-                "greenely:42_electricity_consumption",
-                "greenely:42_electricity_cost",
+                "greenely_energy:42_electricity_consumption",
+                "greenely_energy:42_electricity_cost",
             ],
         )
         self.assertEqual(add_mock.call_args_list[0].args[2][-1]["sum"], 1.5)
@@ -729,7 +744,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
         add_mock.assert_called_once()
         self.assertEqual(
             add_mock.call_args.args[1]["statistic_id"],
-            "greenely:42_electricity_consumption",
+            "greenely_energy:42_electricity_consumption",
         )
 
     def test_auth_error_raises_config_entry_auth_failed(self) -> None:
@@ -847,6 +862,8 @@ class TestSensorsAndApi(unittest.TestCase):
             yesterday_date=date(2026, 11, 27),
         )
         sensor = sensor_mod.GreenelyYesterdayUsageSensor(coord, "123")
+        self.assertTrue(sensor.has_entity_name)
+        self.assertEqual(sensor.translation_key, "yesterday_usage")
         self.assertEqual(sensor.unique_id, "123_yesterday_usage")
         self.assertEqual(sensor.device_class, "energy")
         self.assertEqual(sensor.native_unit_of_measurement, "kWh")
@@ -858,6 +875,8 @@ class TestSensorsAndApi(unittest.TestCase):
         coord = MagicMock()
         coord.data = None
         sensor = sensor_mod.GreenelyPricesSensor(coord, "123", currency="SEK")
+        self.assertTrue(sensor.has_entity_name)
+        self.assertEqual(sensor.translation_key, "prices")
         self.assertEqual(sensor.unique_id, "123_prices")
         self.assertEqual(sensor.state_class, "measurement")
         self.assertEqual(sensor.native_unit_of_measurement, "SEK/kWh")
@@ -1139,7 +1158,7 @@ class TestConfigFlow(unittest.TestCase):
         result = asyncio.run(flow.async_step_facility({"facility_id": "100"}))
         self.assertEqual(result["type"], "create_entry")
         self.assertEqual(flow.unique_id, "100")
-        self.assertEqual(result["title"], "Greenely (Sommarstugan 4)")
+        self.assertEqual(result["title"], "Greenely Energy (Sommarstugan 4)")
         self.assertEqual(
             result["data"],
             {
@@ -1246,6 +1265,41 @@ class TestConfigFlow(unittest.TestCase):
         self.assertEqual(res["type"], "create_entry")
         self.assertEqual(res["data"]["facility_id"], 777)
         self.assertFalse(res["data"]["prices"])
+
+
+class TestIntegrationMetadata(unittest.TestCase):
+    """Tests for manifest.json, hacs.json, and translation consistency."""
+
+    def test_manifest_and_hacs_metadata(self) -> None:
+        comp_dir = REPO_ROOT / "custom_components" / "greenely_energy"
+        manifest = json.loads((comp_dir / "manifest.json").read_text(encoding="utf-8"))
+        keys = list(manifest.keys())
+        self.assertEqual(keys[:2], ["domain", "name"])
+        self.assertEqual(keys[2:], sorted(keys[2:]))
+        self.assertEqual(manifest["domain"], "greenely_energy")
+        self.assertEqual(manifest["name"], "Greenely Energy")
+        self.assertRegex(manifest["version"], r"^\d+\.\d+\.\d+$")
+        self.assertNotIn("translations", manifest)
+        self.assertFalse((comp_dir / "strings.json").exists())
+
+        hacs = json.loads((REPO_ROOT / "hacs.json").read_text(encoding="utf-8"))
+        self.assertEqual(hacs["name"], "Greenely Energy")
+        self.assertNotIn("render_readme", hacs)
+        self.assertIn("homeassistant", hacs)
+
+    def test_translations_parity_and_entity_keys(self) -> None:
+        trans_dir = REPO_ROOT / "custom_components" / "greenely_energy" / "translations"
+        en = json.loads((trans_dir / "en.json").read_text(encoding="utf-8"))
+        sv = json.loads((trans_dir / "sv.json").read_text(encoding="utf-8"))
+
+        def key_tree(obj: object) -> object:
+            if isinstance(obj, dict):
+                return {k: key_tree(v) for k, v in sorted(obj.items())}
+            return None
+
+        self.assertEqual(key_tree(en), key_tree(sv))
+        self.assertIn("prices", en["entity"]["sensor"])
+        self.assertIn("yesterday_usage", en["entity"]["sensor"])
 
 
 if __name__ == "__main__":

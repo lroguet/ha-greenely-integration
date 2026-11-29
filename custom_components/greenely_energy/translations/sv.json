@@ -25,7 +25,7 @@
                     "password": "Lösenord"
                 },
                 "description": "Dina inloggningsuppgifter för Greenely är inte längre giltiga. Logga in igen för att fortsätta importera eldata.",
-                "title": "Återautentisera Greenely"
+                "title": "Återautentisera Greenely Energy"
             },
             "user": {
                 "data": {
@@ -33,7 +33,17 @@
                     "password": "Lösenord"
                 },
                 "description": "Logga in med ditt Greenely-konto.",
-                "title": "Greenely"
+                "title": "Greenely Energy"
+            }
+        }
+    },
+    "entity": {
+        "sensor": {
+            "prices": {
+                "name": "Elpriser"
+            },
+            "yesterday_usage": {
+                "name": "Gårdagens förbrukning"
             }
         }
     },
@@ -45,7 +55,7 @@
                     "prices": "Prissensor",
                     "statistics_backfill_days": "Historikdagar för statistik"
                 },
-                "title": "Greenely-inställningar"
+                "title": "Greenely Energy-inställningar"
             }
         }
     }

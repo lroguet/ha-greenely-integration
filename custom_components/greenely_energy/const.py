@@ -1,9 +1,6 @@
-"""Constants for the Greenely integration."""
+"""Constants for the Greenely Energy integration."""
 
-DOMAIN = "greenely"
-
-SENSOR_YESTERDAY_USAGE_NAME = "Greenely Yesterday Usage"
-SENSOR_PRICES_NAME = "Greenely Prices"
+DOMAIN = "greenely_energy"
 
 GREENELY_PRICES = "prices"
 GREENELY_FACILITY_ID = "facility_id"

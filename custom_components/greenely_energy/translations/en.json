@@ -25,7 +25,7 @@
                     "password": "Password"
                 },
                 "description": "Your Greenely credentials are no longer valid. Sign in again to continue importing electricity data.",
-                "title": "Reauthenticate Greenely"
+                "title": "Reauthenticate Greenely Energy"
             },
             "user": {
                 "data": {
@@ -33,7 +33,17 @@
                     "password": "Password"
                 },
                 "description": "Sign in with your Greenely account.",
-                "title": "Greenely"
+                "title": "Greenely Energy"
+            }
+        }
+    },
+    "entity": {
+        "sensor": {
+            "prices": {
+                "name": "Prices"
+            },
+            "yesterday_usage": {
+                "name": "Yesterday usage"
             }
         }
     },
@@ -45,7 +55,7 @@
                     "prices": "Price sensor",
                     "statistics_backfill_days": "Statistics backfill days"
                 },
-                "title": "Greenely Options"
+                "title": "Greenely Energy Options"
             }
         }
     }

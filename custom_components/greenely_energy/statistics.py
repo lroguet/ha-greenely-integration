@@ -342,7 +342,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         consumption_entries = await self._async_sync_series(
             metadata=build_energy_metadata(
                 consumption_id,
-                f"Greenely {self._facility_id} Electricity Consumption",
+                f"Greenely Energy {self._facility_id} Electricity Consumption",
             ),
             fetch_fn=self._api.get_hourly_usage,
             value_key="usage",
@@ -363,7 +363,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
             await self._async_sync_series(
                 metadata=build_cost_metadata(
                     cost_id,
-                    f"Greenely {self._facility_id} Electricity Cost",
+                    f"Greenely Energy {self._facility_id} Electricity Cost",
                     currency=currency or DEFAULT_CURRENCY,
                 ),
                 fetch_fn=self._api.get_hourly_cost,

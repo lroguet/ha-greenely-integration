@@ -16,19 +16,15 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import GreenelyConfigEntry
-from .const import (
-    DOMAIN,
-    SENSOR_PRICES_NAME,
-    SENSOR_YESTERDAY_USAGE_NAME,
-)
+from .const import DOMAIN
 from .prices import GreenelyPricesCoordinator
 from .statistics import DEFAULT_CURRENCY, GreenelyStatisticsCoordinator
 
 
 def _greenely_device_info(facility_id: str) -> DeviceInfo:
-    """Return shared DeviceInfo for Greenely entities."""
+    """Return shared DeviceInfo for Greenely Energy entities."""
     return DeviceInfo(
-        name="Greenely",
+        name="Greenely Energy",
         identifiers={(DOMAIN, str(facility_id))},
         manufacturer="Greenely",
         entry_type=DeviceEntryType.SERVICE,
@@ -76,7 +72,8 @@ class GreenelyYesterdayUsageSensor(
     with zero extra API requests.
     """
 
-    _attr_name = SENSOR_YESTERDAY_USAGE_NAME
+    _attr_has_entity_name = True
+    _attr_translation_key = "yesterday_usage"
     _attr_icon = "mdi:lightning-bolt"
     _attr_device_class = SensorDeviceClass.ENERGY
     _attr_native_unit_of_measurement = UnitOfEnergy.KILO_WATT_HOUR
@@ -112,7 +109,8 @@ class GreenelyPricesSensor(
 ):
     """Sensor exposing current and upcoming hourly spot prices."""
 
-    _attr_name = SENSOR_PRICES_NAME
+    _attr_has_entity_name = True
+    _attr_translation_key = "prices"
     _attr_icon = "mdi:account-cash"
     _attr_state_class = SensorStateClass.MEASUREMENT
 
