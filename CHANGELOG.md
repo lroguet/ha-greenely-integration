@@ -5,6 +5,14 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.1] - 2026-11-29
+
+### Changed
+- Redesigned Greenely Energy local brand icons (`icon.png`, `icon@2x.png`) with an original obsidian meter-gauge tile inspired by Greenely's color palette.
+
+### Added
+- Dark-mode icon variants (`dark_icon.png`, `dark_icon@2x.png`) and light/dark landscape logos (`logo.png`, `logo@2x.png`, `dark_logo.png`, `dark_logo@2x.png`) under `custom_components/greenely_energy/brand/`.
+
 ## [1.0.0] - 2026-11-29
 
 ### Added
