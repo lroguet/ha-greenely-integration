@@ -1,6 +1,4 @@
 # Greenely
-![GitHub release (latest by date)](https://img.shields.io/github/v/release/lroguet/ha-greenely-integration?color=pink&style=for-the-badge)
-![GitHub last commit](https://img.shields.io/github/last-commit/lroguet/ha-greenely-integration?color=pink&style=for-the-badge)
 
 _Custom component to import hourly electricity usage, cost, and spot prices from [Greenely](https://www.greenely.se/) into [Home Assistant](https://www.home-assistant.io/)._
 
@@ -27,7 +25,18 @@ Because Greenely doesn't provide an open public API yet, this integration access
 Go to **Settings → Devices & Services → Add Integration** and search for **Greenely**:
 
 1. Enter your Greenely **Email** and **Password**.
+
+   <p>
+   <img src="documentation/screenshots/greenely-sign-in.png" alt="Greenely sign-in dialog" width="480" /><br />
+   <em>Sign in with your Greenely account credentials.</em>
+   </p>
+
 2. Select the **Facility** you want to configure from the list fetched from your Greenely account (the primary facility is pre-selected; repeat setup if you want to add additional facilities).
+
+   <p>
+   <img src="documentation/screenshots/greenely-choose-facility.png" alt="Greenely facility selection dialog" width="480" /><br />
+   <em>Choose the facility to configure (your primary facility is pre-selected).</em>
+   </p>
 
 ### Options
 Open **Settings → Devices & Services → Greenely → Configure**:
@@ -38,6 +47,11 @@ Open **Settings → Devices & Services → Greenely → Configure**:
 | **Statistics backfill days** | number | `365` | Days of hourly history to backfill on first setup (subsequent refreshes only fetch new hours). |
 | **Price sensor** | boolean | `true` | Creates `sensor.greenely_prices` with live hourly spot price and daily schedules. |
 
+<p>
+<img src="documentation/screenshots/greenely-options.png" alt="Greenely options dialog" width="480" /><br />
+<em>Integration options for Energy Dashboard statistics, backfill window, and the price sensor.</em>
+</p>
+
 ## Energy Dashboard
 When **Energy Dashboard statistics** is enabled (default), hourly consumption and cost are automatically imported as external statistics:
 
@@ -47,6 +61,11 @@ When **Energy Dashboard statistics** is enabled (default), hourly consumption an
 4. Under **Track total costs**, choose **Use an entity tracking the total costs** and select **Greenely `<facility_id>` Electricity Cost** (`greenely:<facility_id>_electricity_cost`). *(Do not select `sensor.greenely_prices` here—that entity reports the live rate in `SEK/kWh`, not cumulative total cost.)*
 
 The integration fetches completed hours through today whenever Greenely publishes them (skipping the in-progress current hour and any unreported/null hours). If your grid operator only delivers meter readings to Greenely the following day, **Today** will stay blank until tomorrow's readings arrive, while **Yesterday**, **Week**, **Month**, and **Year** views populate automatically with hourly bars.
+
+<p>
+<img src="documentation/screenshots/greenely-energy-dashboard.png" alt="Home Assistant Energy Dashboard populated by Greenely" width="420" /><br />
+<em>Home Assistant Energy Dashboard showing hourly electricity consumption, grid distribution, and total cost in SEK.</em>
+</p>
 
 You can also visualize daily, weekly, or monthly bars on any regular dashboard using Home Assistant's built-in **Statistics Graph Card** with `greenely:<facility_id>_electricity_consumption` and `stat_types: [change]`.
 
