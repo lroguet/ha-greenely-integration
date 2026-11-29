@@ -1,13 +1,14 @@
 {
   "domain": "greenely",
   "name": "Greenely",
+  "categories": ["energy"],
   "codeowners": ["@lroguet"],
   "config_flow": true,
   "dependencies": ["recorder"],
   "documentation": "https://github.com/lroguet/ha-greenely-integration",
+  "integration_type": "service",
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/lroguet/ha-greenely-integration/issues",
   "requirements": [],
-  "translations": ["translations"],
   "version": "2.1.3"
 }
