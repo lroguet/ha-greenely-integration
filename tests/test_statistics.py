@@ -8,6 +8,7 @@ from enum import IntEnum
 import importlib
 import json
 from pathlib import Path
+import struct
 import sys
 import types
 import unittest
@@ -1300,6 +1301,14 @@ class TestIntegrationMetadata(unittest.TestCase):
         self.assertEqual(key_tree(en), key_tree(sv))
         self.assertIn("prices", en["entity"]["sensor"])
         self.assertIn("yesterday_usage", en["entity"]["sensor"])
+
+    def test_brand_icons_exist_with_expected_dimensions(self) -> None:
+        brand_dir = REPO_ROOT / "custom_components" / "greenely_energy" / "brand"
+        for filename, expected_size in (("icon.png", 256), ("icon@2x.png", 512)):
+            raw = (brand_dir / filename).read_bytes()
+            self.assertEqual(raw[:8], b"\x89PNG\r\n\x1a\n")
+            width, height = struct.unpack(">II", raw[16:24])
+            self.assertEqual((width, height), (expected_size, expected_size))
 
 
 if __name__ == "__main__":
