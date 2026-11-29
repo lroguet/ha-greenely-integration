@@ -80,7 +80,7 @@ You can also visualize daily, weekly, or monthly bars on any regular dashboard u
 - `previous_day`: yesterday's hourly prices
 - `current_month`: accumulated cost so far this month
 
-To view upcoming prices on a dashboard, use a built-in **Markdown** card or a community chart card such as [`apexcharts-card`](https://github.com/RomRider/apexcharts-card) reading `current_day` and `next_day`.
+To view yesterday's, today's, and upcoming tomorrow prices on a dashboard (or automate around cheap hours), see [documentation/dashboards.md](documentation/dashboards.md) for copy-paste examples using `apexcharts-card`, Home Assistant's built-in **Markdown** card, and template sensors.
 
 ## Debug logging
 Add this to `configuration.yaml` to enable debug logging:
