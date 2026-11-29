@@ -1,3 +1,6 @@
+![GitHub Release](https://img.shields.io/github/v/release/lroguet/ha-greenely-integration)
+![GitHub Release Date](https://img.shields.io/github/release-date/lroguet/ha-greenely-integration)
+
 # Greenely Energy
 
 _Custom component to import hourly electricity usage, cost, and spot prices from [Greenely](https://www.greenely.se/) into [Home Assistant](https://www.home-assistant.io/)._
