@@ -10,7 +10,11 @@ import re
 from typing import Any
 
 from homeassistant.components.recorder import get_instance
-from homeassistant.components.recorder.models import StatisticData, StatisticMetaData
+from homeassistant.components.recorder.models import (
+    StatisticData,
+    StatisticMeanType,
+    StatisticMetaData,
+)
 from homeassistant.components.recorder.statistics import (
     async_add_external_statistics,
     get_last_statistics,
@@ -20,18 +24,7 @@ from homeassistant.const import UnitOfEnergy
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
-
-try:
-    from homeassistant.components.recorder.models import StatisticMeanType
-except ImportError:  # pragma: no cover - Home Assistant < 2025.6
-    StatisticMeanType = None  # type: ignore[assignment,misc]
-
-try:
-    from homeassistant.util.unit_conversion import EnergyConverter
-
-    ENERGY_UNIT_CLASS: str = EnergyConverter.UNIT_CLASS
-except ImportError:  # pragma: no cover - fallback for older Home Assistant
-    ENERGY_UNIT_CLASS = "energy"
+from homeassistant.util.unit_conversion import EnergyConverter
 
 from .api import GreenelyApi
 from .const import DEFAULT_STATISTICS_BACKFILL_DAYS, DOMAIN
@@ -67,23 +60,14 @@ def make_statistic_id(facility_id: str | int, suffix: str) -> str:
 
 
 def build_energy_metadata(statistic_id: str, name: str) -> StatisticMetaData:
-    """Build modern (and backward-compatible) StatisticMetaData for kWh sums."""
-    if StatisticMeanType is not None:
-        return StatisticMetaData(
-            mean_type=StatisticMeanType.NONE,
-            has_sum=True,
-            name=name,
-            source=DOMAIN,
-            statistic_id=statistic_id,
-            unit_class=ENERGY_UNIT_CLASS,
-            unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
-        )
-    return StatisticMetaData(  # type: ignore[typeddict-unknown-key,typeddict-item]
-        has_mean=False,
+    """Build StatisticMetaData for cumulative kWh energy statistics."""
+    return StatisticMetaData(
+        mean_type=StatisticMeanType.NONE,
         has_sum=True,
         name=name,
         source=DOMAIN,
         statistic_id=statistic_id,
+        unit_class=EnergyConverter.UNIT_CLASS,
         unit_of_measurement=UnitOfEnergy.KILO_WATT_HOUR,
     )
 
@@ -91,23 +75,14 @@ def build_energy_metadata(statistic_id: str, name: str) -> StatisticMetaData:
 def build_cost_metadata(
     statistic_id: str, name: str, currency: str = DEFAULT_CURRENCY
 ) -> StatisticMetaData:
-    """Build modern (and backward-compatible) StatisticMetaData for currency cost sums."""
-    if StatisticMeanType is not None:
-        return StatisticMetaData(
-            mean_type=StatisticMeanType.NONE,
-            has_sum=True,
-            name=name,
-            source=DOMAIN,
-            statistic_id=statistic_id,
-            unit_class=None,
-            unit_of_measurement=currency,
-        )
-    return StatisticMetaData(  # type: ignore[typeddict-unknown-key,typeddict-item]
-        has_mean=False,
+    """Build StatisticMetaData for cumulative currency cost statistics."""
+    return StatisticMetaData(
+        mean_type=StatisticMeanType.NONE,
         has_sum=True,
         name=name,
         source=DOMAIN,
         statistic_id=statistic_id,
+        unit_class=None,
         unit_of_measurement=currency,
     )
 

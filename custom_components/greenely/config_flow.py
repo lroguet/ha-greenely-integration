@@ -112,7 +112,7 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
         config_entry: ConfigEntry,
     ) -> GreenelyOptionsFlow:
         """Create the options flow."""
-        return GreenelyOptionsFlow(config_entry)
+        return GreenelyOptionsFlow()
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
@@ -198,10 +198,6 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
 class GreenelyOptionsFlow(OptionsFlow):
     """Handle an options flow for Greenely."""
 
-    def __init__(self, config_entry: ConfigEntry) -> None:
-        """Initialize Greenely options flow."""
-        self._config_entry = config_entry
-
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
@@ -210,9 +206,9 @@ class GreenelyOptionsFlow(OptionsFlow):
             data = dict(user_input)
             if (
                 GREENELY_FACILITY_ID not in data
-                and GREENELY_FACILITY_ID in self._config_entry.options
+                and GREENELY_FACILITY_ID in self.config_entry.options
             ):
-                data[GREENELY_FACILITY_ID] = self._config_entry.options[
+                data[GREENELY_FACILITY_ID] = self.config_entry.options[
                     GREENELY_FACILITY_ID
                 ]
             return self.async_create_entry(title="Manage Greenely", data=data)
@@ -226,20 +222,20 @@ class GreenelyOptionsFlow(OptionsFlow):
             {
                 vol.Optional(
                     GREENELY_ENERGY_STATISTICS,
-                    default=self._config_entry.options.get(
+                    default=self.config_entry.options.get(
                         GREENELY_ENERGY_STATISTICS, True
                     ),
                 ): bool,
                 vol.Optional(
                     GREENELY_STATISTICS_BACKFILL_DAYS,
-                    default=self._config_entry.options.get(
+                    default=self.config_entry.options.get(
                         GREENELY_STATISTICS_BACKFILL_DAYS,
                         DEFAULT_STATISTICS_BACKFILL_DAYS,
                     ),
                 ): vol.All(vol.Coerce(int), vol.Range(min=1, max=3650)),
                 vol.Optional(
                     GREENELY_PRICES,
-                    default=self._config_entry.options.get(GREENELY_PRICES, True),
+                    default=self.config_entry.options.get(GREENELY_PRICES, True),
                 ): bool,
             }
         )

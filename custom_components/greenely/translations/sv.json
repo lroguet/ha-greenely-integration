@@ -19,8 +19,8 @@
             },
             "user": {
                 "data": {
-                    "email": "Email",
-                    "password": "Password"
+                    "email": "E-post",
+                    "password": "Lösenord"
                 },
                 "description": "Logga in med ditt Greenely-konto.",
                 "title": "Greenely"

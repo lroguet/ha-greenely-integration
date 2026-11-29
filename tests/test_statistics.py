@@ -122,6 +122,8 @@ def _install_ha_stubs() -> None:
             }
 
     class OptionsFlow:
+        config_entry = None
+
         def async_show_form(self, *, step_id, data_schema, errors=None):
             return {
                 "type": "form",
@@ -919,7 +921,13 @@ class TestConfigFlow(unittest.TestCase):
             data={"email": "a@b.se", "password": "pw"},
             options={"facility_id": 777, "prices": True},
         )
-        opt_flow = cf_mod.GreenelyOptionsFlow(entry)
+        opt_flow = cf_mod.GreenelyConfigFlow.async_get_options_flow(entry)
+        opt_flow.config_entry = entry
+
+        form = asyncio.run(opt_flow.async_step_init())
+        self.assertEqual(form["type"], "form")
+        self.assertEqual(form["step_id"], "init")
+
         res = asyncio.run(
             opt_flow.async_step_init(
                 {"energy_statistics": True, "statistics_backfill_days": 180, "prices": False}
