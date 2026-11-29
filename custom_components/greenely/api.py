@@ -13,6 +13,19 @@ import httpx
 _LOGGER = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT = 30.0
+AUTH_ERROR_STATUS_CODES = frozenset({400, 401, 403})
+
+
+class GreenelyApiError(Exception):
+    """Base exception for Greenely API errors."""
+
+
+class GreenelyAuthError(GreenelyApiError):
+    """Raised when Greenely rejects authentication credentials."""
+
+
+class GreenelyConnectionError(GreenelyApiError):
+    """Raised on network errors or unexpected server responses."""
 
 
 class GreenelyApi:
@@ -48,9 +61,11 @@ class GreenelyApi:
             _LOGGER.error("HTTP error fetching %s: %s", url, err)
             return None
 
-    def get_monthly_cost(self) -> dict[str, Any]:
+    def get_monthly_cost(
+        self, reference_date: date | None = None
+    ) -> dict[str, Any] | None:
         """Fetch current month's daily cost summary for the price sensor."""
-        today = datetime.today()
+        today = reference_date or date.today()
         next_month = (today.replace(day=1) + timedelta(days=32)).replace(day=1)
         url = (
             f"{self._url_facilities_base}{self._facility_id}/consumption"
@@ -63,17 +78,19 @@ class GreenelyApi:
             return response.json().get("data", {})
         if response is not None:
             _LOGGER.error("Failed to get monthly cost data, %s", response.text)
-        return {}
+        return None
 
-    def get_spot_price(self) -> dict[str, Any]:
+    def get_spot_price(
+        self, reference_date: date | None = None
+    ) -> dict[str, Any] | None:
         """Fetch hourly electricity spot prices for yesterday, today, and tomorrow."""
-        today = datetime.today()
+        today = reference_date or date.today()
         yesterday = today - timedelta(days=1)
-        tomorrow = today + timedelta(days=2)
+        end_date = today + timedelta(days=2)
         url = (
             f"{self._url_facilities_base}{self._facility_id}/spot-price"
             f"?from={yesterday.strftime('%Y-%m-%d')}"
-            f"&to={tomorrow.strftime('%Y-%m-%d')}"
+            f"&to={end_date.strftime('%Y-%m-%d')}"
             "&resolution=hourly"
         )
         response = self._get(url)
@@ -81,7 +98,7 @@ class GreenelyApi:
             return response.json()
         if response is not None:
             _LOGGER.error("Failed to get spot price data, %s", response.text)
-        return {}
+        return None
 
     def get_hourly_usage(
         self, start_date: date | datetime, end_date: date | datetime
@@ -151,25 +168,43 @@ class GreenelyApi:
             _LOGGER.error("Failed to fetch facility ids %s", result)
         return None
 
+    def ensure_auth(self) -> None:
+        """Ensure a valid JWT is present, raising typed errors on failure."""
+        with self._auth_lock:
+            if self._jwt:
+                result = self._get(self._url_check_auth)
+                if result is None:
+                    raise GreenelyConnectionError(
+                        "Failed to reach Greenely auth endpoint"
+                    )
+                if result.status_code == httpx.codes.ok:
+                    _LOGGER.debug("jwt is valid!")
+                    return
+                if result.status_code >= 500 or result.status_code == 429:
+                    raise GreenelyConnectionError(
+                        f"Greenely auth check failed with HTTP {result.status_code}"
+                    )
+                _LOGGER.debug("jwt expired or invalid (%s), logging in again", result.status_code)
+            self._login_unlocked()
+
     def check_auth(self) -> bool:
         """Check whether the JWT is valid, logging in if needed."""
-        with self._auth_lock:
-            result = self._get(self._url_check_auth)
-            if result is not None and result.status_code == httpx.codes.ok:
-                _LOGGER.debug("jwt is valid!")
-                return True
-            if not self._login_unlocked():
-                if result is not None:
-                    _LOGGER.debug(result.text)
-                return False
-            return True
+        try:
+            self.ensure_auth()
+        except GreenelyApiError:
+            return False
+        return True
 
     def login(self) -> bool:
         """Login to the Greenely API."""
         with self._auth_lock:
-            return self._login_unlocked()
+            try:
+                self._login_unlocked()
+            except GreenelyApiError:
+                return False
+            return True
 
-    def _login_unlocked(self) -> bool:
+    def _login_unlocked(self) -> None:
         """Login to the Greenely API (caller must hold self._auth_lock)."""
         login_info = {"email": self._email, "password": self._password}
         try:
@@ -181,7 +216,9 @@ class GreenelyApi:
             )
         except httpx.HTTPError as err:
             _LOGGER.error("HTTP error during Greenely login: %s", err)
-            return False
+            raise GreenelyConnectionError(
+                f"HTTP error during Greenely login: {err}"
+            ) from err
 
         if login_result.status_code == httpx.codes.ok:
             json_result = login_result.json()
@@ -192,7 +229,15 @@ class GreenelyApi:
                 self.get_facility_id()
             else:
                 _LOGGER.debug("Facility id is %s", self._facility_id)
-            return True
+            return
 
-        _LOGGER.error(login_result.text)
-        return False
+        _LOGGER.error("Greenely login failed (%s): %s", login_result.status_code, login_result.text)
+        if login_result.status_code in AUTH_ERROR_STATUS_CODES:
+            self._jwt = ""
+            self._headers["Authorization"] = ""
+            raise GreenelyAuthError(
+                f"Greenely rejected credentials (HTTP {login_result.status_code})"
+            )
+        raise GreenelyConnectionError(
+            f"Greenely login failed with HTTP {login_result.status_code}"
+        )

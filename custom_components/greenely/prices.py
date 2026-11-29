@@ -1,0 +1,173 @@
+"""Coordinator and parsing helpers for Greenely spot prices and monthly cost."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime, timedelta
+import logging
+from typing import Any
+
+from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
+
+from .api import GreenelyApi, GreenelyAuthError, GreenelyConnectionError
+from .const import DOMAIN
+
+_LOGGER = logging.getLogger(__name__)
+
+PRICES_UPDATE_INTERVAL = timedelta(minutes=10)
+
+
+@dataclass
+class GreenelyPricesData:
+    """Current spot price, daily price schedules, and monthly cost."""
+
+    current_price: float | None = None
+    current_day: list[dict[str, Any]] = field(default_factory=list)
+    next_day: list[dict[str, Any]] = field(default_factory=list)
+    previous_day: list[dict[str, Any]] = field(default_factory=list)
+    current_month: int | None = None
+
+
+def format_price(price: float) -> float:
+    """Convert Greenely's spot price unit to currency/kWh rounded to 4 decimals."""
+    return round(((price / 1000) / 100), 4)
+
+
+def calculate_monthly_cost(monthly_data: dict[str, Any] | None) -> int | None:
+    """Sum Greenely's current-month daily cost entries in whole currency units."""
+    if monthly_data is None:
+        return None
+    total_cost = sum(
+        value["cost"]
+        for value in monthly_data.values()
+        if isinstance(value, dict) and value.get("cost") is not None
+    )
+    return round(total_cost / 100000)
+
+
+def parse_spot_prices(
+    spot_price_data: dict[str, Any],
+    now_local: datetime,
+) -> tuple[
+    float | None,
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+    list[dict[str, Any]],
+]:
+    """Parse Greenely spot-price payload into current price and daily schedules."""
+    today_date = now_local.date()
+    tomorrow_date = today_date + timedelta(days=1)
+    yesterday_date = today_date - timedelta(days=1)
+
+    current_price: float | None = None
+    todays_data: list[dict[str, Any]] = []
+    tomorrows_data: list[dict[str, Any]] = []
+    yesterdays_data: list[dict[str, Any]] = []
+
+    raw_items = spot_price_data.get("data")
+    if not isinstance(raw_items, dict):
+        return current_price, todays_data, tomorrows_data, yesterdays_data
+
+    for item in raw_items.values():
+        if not isinstance(item, dict):
+            continue
+        price = item.get("price")
+        localtime = item.get("localtime")
+        if price is None or not isinstance(localtime, str):
+            continue
+        try:
+            timestamp = datetime.strptime(localtime, "%Y-%m-%d %H:%M")
+        except ValueError:
+            _LOGGER.debug("Skipping unparseable spot price timestamp: %s", localtime)
+            continue
+
+        rounded = format_price(price)
+        point: dict[str, Any] = {
+            "date": timestamp.strftime("%Y-%m-%d"),
+            "time": timestamp.strftime("%H:%M"),
+            "price": rounded,
+        }
+
+        item_date = timestamp.date()
+        if item_date == today_date:
+            todays_data.append(point)
+            if timestamp.hour == now_local.hour:
+                current_price = rounded
+        elif item_date == tomorrow_date:
+            tomorrows_data.append(point)
+        elif item_date == yesterday_date:
+            yesterdays_data.append(point)
+
+    todays_data.sort(key=lambda entry: entry["time"])
+    tomorrows_data.sort(key=lambda entry: entry["time"])
+    yesterdays_data.sort(key=lambda entry: entry["time"])
+
+    return current_price, todays_data, tomorrows_data, yesterdays_data
+
+
+class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
+    """Coordinator that polls Greenely hourly spot prices and current month cost."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        api: GreenelyApi,
+        facility_id: str,
+        config_entry: Any = None,
+    ) -> None:
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=config_entry,
+            name=f"{DOMAIN}_{facility_id}_prices",
+            update_interval=PRICES_UPDATE_INTERVAL,
+        )
+        self._api = api
+        self._facility_id = str(facility_id)
+
+    async def _async_update_data(self) -> GreenelyPricesData:
+        """Fetch latest spot price schedules and monthly cost from Greenely."""
+        try:
+            await self.hass.async_add_executor_job(self._api.ensure_auth)
+        except GreenelyAuthError as err:
+            raise ConfigEntryAuthFailed(
+                "Invalid Greenely credentials; please reauthenticate"
+            ) from err
+        except GreenelyConnectionError as err:
+            raise UpdateFailed(f"Unable to connect to Greenely API: {err}") from err
+
+        local_tz = dt_util.get_default_time_zone()
+        now_local = dt_util.now(local_tz)
+        today_local = now_local.date()
+
+        spot_price_data = await self.hass.async_add_executor_job(
+            self._api.get_spot_price, today_local
+        )
+        if spot_price_data is None or "data" not in spot_price_data:
+            raise UpdateFailed("Failed to fetch Greenely spot price data")
+
+        current_price, todays_data, tomorrows_data, yesterdays_data = parse_spot_prices(
+            spot_price_data, now_local
+        )
+
+        monthly_data = await self.hass.async_add_executor_job(
+            self._api.get_monthly_cost, today_local
+        )
+        if monthly_data is not None:
+            current_month = calculate_monthly_cost(monthly_data)
+        else:
+            _LOGGER.warning(
+                "Failed to fetch Greenely monthly cost; retaining previous value"
+            )
+            current_month = self.data.current_month if self.data is not None else None
+
+        return GreenelyPricesData(
+            current_price=current_price,
+            current_day=todays_data,
+            next_day=tomorrows_data,
+            previous_day=yesterdays_data,
+            current_month=current_month,
+        )

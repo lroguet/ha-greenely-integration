@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping
 import logging
 from typing import Any
 
@@ -17,7 +18,7 @@ from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
 
-from .api import GreenelyApi
+from .api import GreenelyApi, GreenelyAuthError, GreenelyConnectionError
 from .const import (
     DEFAULT_STATISTICS_BACKFILL_DAYS,
     DOMAIN,
@@ -76,8 +77,12 @@ class GreenelyHub:
 
     async def authenticate_and_fetch_facilities(self) -> list[dict[str, Any]]:
         """Authenticate with Greenely and return all facilities on the account."""
-        if not await self.hass.async_add_executor_job(self.api.check_auth):
-            raise InvalidAuth
+        try:
+            await self.hass.async_add_executor_job(self.api.ensure_auth)
+        except GreenelyAuthError as err:
+            raise InvalidAuth from err
+        except GreenelyConnectionError as err:
+            raise CannotConnect from err
 
         facilities = await self.hass.async_add_executor_job(self.api.get_facility_ids)
         if facilities is None:
@@ -193,6 +198,71 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
             }
         )
         return self.async_show_form(step_id="facility", data_schema=data_schema)
+
+    async def async_step_reauth(
+        self, entry_data: Mapping[str, Any]
+    ) -> ConfigFlowResult:
+        """Handle reauthentication when Greenely credentials become invalid."""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Prompt the user to enter updated Greenely credentials."""
+        reauth_entry = self._get_reauth_entry()
+        errors: dict[str, str] = {}
+
+        if user_input is not None:
+            email = user_input[CONF_EMAIL]
+            password = user_input[CONF_PASSWORD]
+            hub = GreenelyHub(self.hass, email, password)
+            try:
+                facilities = await hub.authenticate_and_fetch_facilities()
+            except InvalidAuth:
+                errors["base"] = "invalid_auth"
+            except CannotConnect:
+                errors["base"] = "cannot_connect"
+            except NoFacilities:
+                errors["base"] = "no_facilities"
+            except Exception:
+                _LOGGER.exception("Unexpected exception during Greenely reauth")
+                errors["base"] = "unknown"
+            else:
+                configured_facility_id = (
+                    reauth_entry.options.get(GREENELY_FACILITY_ID)
+                    or reauth_entry.data.get(GREENELY_FACILITY_ID)
+                )
+                facility_ids = {str(f["id"]) for f in facilities}
+                if (
+                    configured_facility_id is not None
+                    and str(configured_facility_id) not in facility_ids
+                ):
+                    return self.async_abort(reason="wrong_account")
+
+                return self.async_update_reload_and_abort(
+                    reauth_entry,
+                    data_updates={
+                        CONF_EMAIL: email,
+                        CONF_PASSWORD: password,
+                    },
+                )
+
+        default_email = (
+            user_input[CONF_EMAIL]
+            if user_input is not None and CONF_EMAIL in user_input
+            else reauth_entry.data.get(CONF_EMAIL, "")
+        )
+        reauth_schema = vol.Schema(
+            {
+                vol.Required(CONF_EMAIL, default=default_email): str,
+                vol.Required(CONF_PASSWORD): str,
+            }
+        )
+        return self.async_show_form(
+            step_id="reauth_confirm",
+            data_schema=reauth_schema,
+            errors=errors,
+        )
 
 
 class GreenelyOptionsFlow(OptionsFlow):

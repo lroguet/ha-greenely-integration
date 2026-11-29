@@ -22,11 +22,12 @@ from homeassistant.components.recorder.statistics import (
 )
 from homeassistant.const import UnitOfEnergy
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 from homeassistant.util.unit_conversion import EnergyConverter
 
-from .api import GreenelyApi
+from .api import GreenelyApi, GreenelyAuthError, GreenelyConnectionError
 from .const import DEFAULT_STATISTICS_BACKFILL_DAYS, DOMAIN
 
 _LOGGER = logging.getLogger(__name__)
@@ -322,8 +323,14 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
 
     async def _async_update_data(self) -> GreenelyStatisticsData:
         """Fetch new hourly usage and cost into Home Assistant LTS."""
-        if not await self.hass.async_add_executor_job(self._api.check_auth):
-            raise UpdateFailed("Unable to authenticate with Greenely API")
+        try:
+            await self.hass.async_add_executor_job(self._api.ensure_auth)
+        except GreenelyAuthError as err:
+            raise ConfigEntryAuthFailed(
+                "Invalid Greenely credentials; please reauthenticate"
+            ) from err
+        except GreenelyConnectionError as err:
+            raise UpdateFailed(f"Unable to connect to Greenely API: {err}") from err
 
         local_tz = dt_util.get_default_time_zone()
         now_local = dt_util.now(local_tz)

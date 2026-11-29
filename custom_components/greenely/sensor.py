@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-from datetime import datetime, timedelta
-import logging
 from typing import Any
 
 from homeassistant.components.sensor import (
@@ -18,18 +16,13 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import GreenelyConfigEntry
-from .api import GreenelyApi
 from .const import (
     DOMAIN,
-    GREENELY_PRICES,
     SENSOR_PRICES_NAME,
     SENSOR_YESTERDAY_USAGE_NAME,
 )
-from .statistics import GreenelyStatisticsCoordinator
-
-SCAN_INTERVAL = timedelta(minutes=10)
-
-_LOGGER = logging.getLogger(__name__)
+from .prices import GreenelyPricesCoordinator
+from .statistics import DEFAULT_CURRENCY, GreenelyStatisticsCoordinator
 
 
 def _greenely_device_info(facility_id: str) -> DeviceInfo:
@@ -50,10 +43,7 @@ async def async_setup_entry(
     """Set up sensors from a config entry."""
     runtime = config_entry.runtime_data
     facility_id = runtime.facility_id
-    prices_enabled = config_entry.options.get(
-        GREENELY_PRICES,
-        config_entry.data.get(GREENELY_PRICES, True),
-    )
+    currency = getattr(getattr(hass, "config", None), "currency", None) or DEFAULT_CURRENCY
 
     sensors: list[SensorEntity] = []
 
@@ -65,16 +55,16 @@ async def async_setup_entry(
             )
         )
 
-    if prices_enabled:
+    if runtime.prices_coordinator is not None:
         sensors.append(
             GreenelyPricesSensor(
-                SENSOR_PRICES_NAME,
-                runtime.api,
+                runtime.prices_coordinator,
                 facility_id,
+                currency=currency,
             )
         )
 
-    async_add_entities(sensors, True)
+    async_add_entities(sensors)
 
 
 class GreenelyYesterdayUsageSensor(
@@ -117,89 +107,44 @@ class GreenelyYesterdayUsageSensor(
         return {"date": self.coordinator.data.yesterday_date.isoformat()}
 
 
-class GreenelyPricesSensor(SensorEntity):
+class GreenelyPricesSensor(
+    CoordinatorEntity[GreenelyPricesCoordinator], SensorEntity
+):
     """Sensor exposing current and upcoming hourly spot prices."""
 
+    _attr_name = SENSOR_PRICES_NAME
     _attr_icon = "mdi:account-cash"
     _attr_state_class = SensorStateClass.MEASUREMENT
-    _attr_native_unit_of_measurement = "SEK/kWh"
 
     def __init__(
         self,
-        name: str,
-        api: GreenelyApi,
+        coordinator: GreenelyPricesCoordinator,
         facility_id: str,
+        currency: str = DEFAULT_CURRENCY,
     ) -> None:
-        self._api = api
+        super().__init__(coordinator)
         self._facility_id = str(facility_id)
-        self._attr_name = name
         self._attr_unique_id = f"{self._facility_id}_prices"
         self._attr_device_info = _greenely_device_info(self._facility_id)
-        self._attr_native_value: float | int | None = 0
-        self._state_attributes: dict[str, Any] = {}
+        self._attr_native_unit_of_measurement = f"{currency}/kWh"
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the current hour's spot price."""
+        if self.coordinator.data is None:
+            return None
+        return self.coordinator.data.current_price
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
-        """Return price schedule attributes."""
-        return self._state_attributes
-
-    def update(self) -> None:
-        """Update state and attributes."""
-        _LOGGER.debug("Checking jwt validity...")
-        if not self._api.check_auth():
-            _LOGGER.error("Unable to log in!")
-            return
-
-        data = self._api.get_monthly_cost()
-        if data:
-            total_cost = sum(
-                value["cost"]
-                for value in data.values()
-                if value.get("cost") is not None
-            )
-            self._state_attributes["current_month"] = round(total_cost / 100000)
-
-        spot_price_data = self._api.get_spot_price()
-        if spot_price_data and "data" in spot_price_data:
-            _LOGGER.debug("Fetching daily prices...")
-            today = datetime.now().replace(hour=0, minute=0, second=0, microsecond=0)
-            todays_data: list[dict[str, Any]] = []
-            tomorrows_data: list[dict[str, Any]] = []
-            yesterdays_data: list[dict[str, Any]] = []
-            for key, item in spot_price_data["data"].items():
-                timestamp = datetime.strptime(item["localtime"], "%Y-%m-%d %H:%M")
-                if item["price"] is None:
-                    continue
-                if timestamp.date() == today.date():
-                    todays_data.append(self.make_attribute(spot_price_data, key))
-                elif timestamp.date() == (today.date() + timedelta(days=1)):
-                    tomorrows_data.append(self.make_attribute(spot_price_data, key))
-                elif timestamp.date() == (today.date() - timedelta(days=1)):
-                    yesterdays_data.append(self.make_attribute(spot_price_data, key))
-            self._state_attributes["current_day"] = todays_data
-            self._state_attributes["next_day"] = tomorrows_data
-            self._state_attributes["previous_day"] = yesterdays_data
-
-    def make_attribute(
-        self, response: dict[str, Any], value: str
-    ) -> dict[str, Any]:
-        today = datetime.now()
-        price = response["data"][value]["price"]
-        dt_object = datetime.strptime(
-            response["data"][value]["localtime"], "%Y-%m-%d %H:%M"
-        )
-        new_point: dict[str, Any] = {
-            "date": dt_object.strftime("%Y-%m-%d"),
-            "time": dt_object.strftime("%H:%M"),
+        """Return price schedule and monthly cost attributes."""
+        if self.coordinator.data is None:
+            return {}
+        attrs: dict[str, Any] = {
+            "current_day": self.coordinator.data.current_day,
+            "next_day": self.coordinator.data.next_day,
+            "previous_day": self.coordinator.data.previous_day,
         }
-        if price is not None:
-            rounded = self.format_price(price)
-            new_point["price"] = rounded
-            if dt_object.hour == today.hour and dt_object.day == today.day:
-                self._attr_native_value = rounded
-        else:
-            new_point["price"] = 0
-        return new_point
-
-    def format_price(self, price: float) -> float:
-        return round(((price / 1000) / 100), 4)
+        if self.coordinator.data.current_month is not None:
+            attrs["current_month"] = self.coordinator.data.current_month
+        return attrs

@@ -1,7 +1,9 @@
 {
     "config": {
         "abort": {
-            "already_configured": "Device is already configured"
+            "already_configured": "Device is already configured",
+            "reauth_successful": "Reauthentication was successful",
+            "wrong_account": "The signed-in Greenely account does not have access to the configured facility"
         },
         "error": {
             "cannot_connect": "Failed to connect",
@@ -16,6 +18,14 @@
                 },
                 "description": "Choose which Greenely facility to configure.",
                 "title": "Select Facility"
+            },
+            "reauth_confirm": {
+                "data": {
+                    "email": "Email",
+                    "password": "Password"
+                },
+                "description": "Your Greenely credentials are no longer valid. Sign in again to continue importing electricity data.",
+                "title": "Reauthenticate Greenely"
             },
             "user": {
                 "data": {

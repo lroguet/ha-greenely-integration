@@ -1,7 +1,9 @@
 {
     "config": {
         "abort": {
-            "already_configured": "Enheten är redan konfigurerad"
+            "already_configured": "Enheten är redan konfigurerad",
+            "reauth_successful": "Återautentiseringen lyckades",
+            "wrong_account": "Det inloggade Greenely-kontot har inte åtkomst till den konfigurerade anläggningen"
         },
         "error": {
             "cannot_connect": "Misslyckades att ansluta",
@@ -16,6 +18,14 @@
                 },
                 "description": "Välj vilken Greenely-anläggning du vill konfigurera.",
                 "title": "Välj anläggning"
+            },
+            "reauth_confirm": {
+                "data": {
+                    "email": "E-post",
+                    "password": "Lösenord"
+                },
+                "description": "Dina inloggningsuppgifter för Greenely är inte längre giltiga. Logga in igen för att fortsätta importera eldata.",
+                "title": "Återautentisera Greenely"
             },
             "user": {
                 "data": {

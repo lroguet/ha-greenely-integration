@@ -7,15 +7,17 @@ from dataclasses import dataclass
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
 from homeassistant.core import HomeAssistant
-from homeassistant.exceptions import ConfigEntryNotReady
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 
-from .api import GreenelyApi
+from .api import GreenelyApi, GreenelyAuthError, GreenelyConnectionError
 from .const import (
     DEFAULT_STATISTICS_BACKFILL_DAYS,
     GREENELY_ENERGY_STATISTICS,
     GREENELY_FACILITY_ID,
+    GREENELY_PRICES,
     GREENELY_STATISTICS_BACKFILL_DAYS,
 )
+from .prices import GreenelyPricesCoordinator
 from .statistics import GreenelyStatisticsCoordinator
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
@@ -31,6 +33,7 @@ class GreenelyData:
     api: GreenelyApi
     facility_id: str
     statistics_coordinator: GreenelyStatisticsCoordinator | None = None
+    prices_coordinator: GreenelyPricesCoordinator | None = None
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> bool:
@@ -47,8 +50,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
     if configured_facility_id:
         api.set_facility_id(configured_facility_id)
 
-    if not await hass.async_add_executor_job(api.check_auth):
-        raise ConfigEntryNotReady("Unable to authenticate with Greenely API")
+    try:
+        await hass.async_add_executor_job(api.ensure_auth)
+    except GreenelyAuthError as err:
+        raise ConfigEntryAuthFailed(
+            "Invalid Greenely credentials; please reauthenticate"
+        ) from err
+    except GreenelyConnectionError as err:
+        raise ConfigEntryNotReady(
+            f"Unable to connect to Greenely API: {err}"
+        ) from err
 
     if configured_facility_id:
         facility_id = str(configured_facility_id)
@@ -75,12 +86,23 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
         # Keep a lightweight listener registered so DataUpdateCoordinator keeps
         # its periodic hourly refresh timer active even if sensors are disabled.
         entry.async_on_unload(statistics_coordinator.async_add_listener(lambda: None))
-        await statistics_coordinator.async_refresh()
+        await statistics_coordinator.async_config_entry_first_refresh()
+
+    prices_coordinator: GreenelyPricesCoordinator | None = None
+    if entry.options.get(GREENELY_PRICES, entry.data.get(GREENELY_PRICES, True)):
+        prices_coordinator = GreenelyPricesCoordinator(
+            hass=hass,
+            api=api,
+            facility_id=facility_id,
+            config_entry=entry,
+        )
+        await prices_coordinator.async_config_entry_first_refresh()
 
     entry.runtime_data = GreenelyData(
         api=api,
         facility_id=facility_id,
         statistics_coordinator=statistics_coordinator,
+        prices_coordinator=prices_coordinator,
     )
     entry.async_on_unload(entry.add_update_listener(async_update_options))
 
@@ -98,10 +120,9 @@ async def async_update_options(
 async def async_unload_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> bool:
     """Unload a config entry."""
     unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
-    if (
-        unload_ok
-        and getattr(entry, "runtime_data", None) is not None
-        and entry.runtime_data.statistics_coordinator is not None
-    ):
-        await entry.runtime_data.statistics_coordinator.async_shutdown()
+    if unload_ok and getattr(entry, "runtime_data", None) is not None:
+        if entry.runtime_data.statistics_coordinator is not None:
+            await entry.runtime_data.statistics_coordinator.async_shutdown()
+        if entry.runtime_data.prices_coordinator is not None:
+            await entry.runtime_data.prices_coordinator.async_shutdown()
     return unload_ok

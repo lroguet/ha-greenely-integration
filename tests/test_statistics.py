@@ -98,12 +98,31 @@ def _install_ha_stubs() -> None:
         def __init__(self):
             self.hass = None
             self.unique_id = None
+            self._reauth_entry = None
 
         async def async_set_unique_id(self, unique_id):
             self.unique_id = unique_id
 
         def _abort_if_unique_id_configured(self):
             return None
+
+        def _get_reauth_entry(self):
+            return self._reauth_entry
+
+        def async_abort(self, *, reason):
+            return {"type": "abort", "reason": reason}
+
+        def async_update_reload_and_abort(
+            self, entry, *, data_updates=None, reason="reauth_successful"
+        ):
+            if data_updates:
+                entry.data = {**entry.data, **data_updates}
+            return {
+                "type": "abort",
+                "reason": reason,
+                "entry": entry,
+                "data_updates": data_updates,
+            }
 
         def async_show_form(self, *, step_id, data_schema, errors=None):
             return {
@@ -150,8 +169,12 @@ def _install_ha_stubs() -> None:
     class ConfigEntryNotReady(HomeAssistantError):
         pass
 
+    class ConfigEntryAuthFailed(HomeAssistantError):
+        pass
+
     exc_mod.HomeAssistantError = HomeAssistantError  # type: ignore[attr-defined]
     exc_mod.ConfigEntryNotReady = ConfigEntryNotReady  # type: ignore[attr-defined]
+    exc_mod.ConfigEntryAuthFailed = ConfigEntryAuthFailed  # type: ignore[attr-defined]
     sys.modules["homeassistant.exceptions"] = exc_mod
 
     # homeassistant.util.dt
@@ -237,6 +260,13 @@ def _install_ha_stubs() -> None:
 
         async def async_refresh(self):
             self.data = await self._async_update_data()
+            return self.data
+
+        async def async_config_entry_first_refresh(self):
+            try:
+                self.data = await self._async_update_data()
+            except UpdateFailed as err:
+                raise ConfigEntryNotReady(str(err)) from err
             return self.data
 
         async def async_shutdown(self):
@@ -350,11 +380,13 @@ def _install_ha_stubs() -> None:
 _install_ha_stubs()
 
 from homeassistant.core import HomeAssistant
+from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 api_mod = importlib.import_module("custom_components.greenely.api")
 cf_mod = importlib.import_module("custom_components.greenely.config_flow")
 init_mod = importlib.import_module("custom_components.greenely")
+prices_mod = importlib.import_module("custom_components.greenely.prices")
 sensor_mod = importlib.import_module("custom_components.greenely.sensor")
 stats_mod = importlib.import_module("custom_components.greenely.statistics")
 
@@ -700,6 +732,110 @@ class TestStatisticsCoordinator(unittest.TestCase):
             "greenely:42_electricity_consumption",
         )
 
+    def test_auth_error_raises_config_entry_auth_failed(self) -> None:
+        hass = HomeAssistant()
+        api = MagicMock()
+        api.ensure_auth.side_effect = api_mod.GreenelyAuthError("rejected")
+        coord = stats_mod.GreenelyStatisticsCoordinator(
+            hass=hass,
+            api=api,
+            facility_id="42",
+            backfill_days=7,
+        )
+        with self.assertRaises(ConfigEntryAuthFailed):
+            asyncio.run(coord._async_update_data())
+
+    def test_connection_error_raises_update_failed(self) -> None:
+        hass = HomeAssistant()
+        api = MagicMock()
+        api.ensure_auth.side_effect = api_mod.GreenelyConnectionError("timeout")
+        coord = stats_mod.GreenelyStatisticsCoordinator(
+            hass=hass,
+            api=api,
+            facility_id="42",
+            backfill_days=7,
+        )
+        with self.assertRaises(UpdateFailed):
+            asyncio.run(coord._async_update_data())
+
+
+class TestPricesCoordinator(unittest.TestCase):
+    """Tests for GreenelyPricesCoordinator and spot-price parsing helpers."""
+
+    def test_parse_spot_prices_partitions_sorts_and_picks_current_hour(self) -> None:
+        payload = {
+            "data": {
+                "0": {"localtime": "2026-11-28 23:00", "price": 90000},
+                "1": {"localtime": "2026-11-29 11:00", "price": 150000},
+                "2": {"localtime": "2026-11-29 10:00", "price": 125000},
+                "3": {"localtime": "2026-11-30 00:00", "price": 80000},
+                "4": {"localtime": "2026-11-30 01:00", "price": None},
+            }
+        }
+        now_local = datetime(2026, 11, 29, 10, 45, tzinfo=STOCKHOLM)
+        current, today, tomorrow, yesterday = prices_mod.parse_spot_prices(
+            payload, now_local
+        )
+        self.assertEqual(current, 1.25)
+        self.assertEqual(
+            today,
+            [
+                {"date": "2026-11-29", "time": "10:00", "price": 1.25},
+                {"date": "2026-11-29", "time": "11:00", "price": 1.5},
+            ],
+        )
+        self.assertEqual(
+            tomorrow, [{"date": "2026-11-30", "time": "00:00", "price": 0.8}]
+        )
+        self.assertEqual(
+            yesterday, [{"date": "2026-11-28", "time": "23:00", "price": 0.9}]
+        )
+
+    def test_prices_coordinator_updates_and_retains_month_on_partial_failure(self) -> None:
+        hass = HomeAssistant()
+        api = MagicMock()
+        api.get_spot_price.return_value = {
+            "data": {
+                "0": {"localtime": "2026-11-29 10:00", "price": 125000},
+                "1": {"localtime": "2026-11-29 11:00", "price": 150000},
+            }
+        }
+        api.get_monthly_cost.return_value = {
+            "0": {"cost": 12000000},
+            "1": {"cost": 5500000},
+            "2": {"cost": None},
+        }
+        coord = prices_mod.GreenelyPricesCoordinator(hass, api, "123")
+        fixed_now = datetime(2026, 11, 29, 10, 15, tzinfo=STOCKHOLM)
+
+        with patch.object(prices_mod.dt_util, "now", return_value=fixed_now):
+            data = asyncio.run(coord.async_refresh())
+
+        api.get_spot_price.assert_called_once_with(date(2026, 11, 29))
+        api.get_monthly_cost.assert_called_once_with(date(2026, 11, 29))
+        self.assertEqual(data.current_price, 1.25)
+        self.assertEqual(data.current_month, 175)
+        self.assertEqual(len(data.current_day), 2)
+
+        # Monthly cost endpoint fails on next poll: spot prices still update, month retained
+        api.get_monthly_cost.return_value = None
+        with patch.object(prices_mod.dt_util, "now", return_value=fixed_now):
+            data2 = asyncio.run(coord.async_refresh())
+        self.assertEqual(data2.current_month, 175)
+
+        # Spot price endpoint fails: raises UpdateFailed so entity becomes unavailable
+        api.get_spot_price.return_value = None
+        with (
+            patch.object(prices_mod.dt_util, "now", return_value=fixed_now),
+            self.assertRaises(UpdateFailed),
+        ):
+            asyncio.run(coord._async_update_data())
+
+        # Auth error raises ConfigEntryAuthFailed
+        api.ensure_auth.side_effect = api_mod.GreenelyAuthError("expired")
+        with self.assertRaises(ConfigEntryAuthFailed):
+            asyncio.run(coord._async_update_data())
+
 
 class TestSensorsAndApi(unittest.TestCase):
     """Tests for refactored SensorEntity classes, setup, and API methods."""
@@ -718,16 +854,107 @@ class TestSensorsAndApi(unittest.TestCase):
         self.assertEqual(sensor.native_value, 33.094)
         self.assertEqual(sensor.extra_state_attributes, {"date": "2026-11-27"})
 
-    def test_prices_sensor_attributes_and_state_class(self) -> None:
-        api = MagicMock()
-        sensor = sensor_mod.GreenelyPricesSensor("Greenely Prices", api, "123")
+    def test_prices_sensor_attributes_and_none_when_missing(self) -> None:
+        coord = MagicMock()
+        coord.data = None
+        sensor = sensor_mod.GreenelyPricesSensor(coord, "123", currency="SEK")
         self.assertEqual(sensor.unique_id, "123_prices")
         self.assertEqual(sensor.state_class, "measurement")
         self.assertEqual(sensor.native_unit_of_measurement, "SEK/kWh")
-        point = sensor.make_attribute(
-            {"data": {"0": {"localtime": "2026-11-28 10:00", "price": 125000}}}, "0"
+        self.assertIsNone(sensor.native_value)
+        self.assertEqual(sensor.extra_state_attributes, {})
+
+        coord.data = prices_mod.GreenelyPricesData(
+            current_price=1.25,
+            current_day=[{"date": "2026-11-29", "time": "10:00", "price": 1.25}],
+            next_day=[],
+            previous_day=[{"date": "2026-11-28", "time": "23:00", "price": 0.9}],
+            current_month=240,
         )
-        self.assertEqual(point, {"date": "2026-11-28", "time": "10:00", "price": 1.25})
+        self.assertEqual(sensor.native_value, 1.25)
+        self.assertEqual(
+            sensor.extra_state_attributes,
+            {
+                "current_day": [{"date": "2026-11-29", "time": "10:00", "price": 1.25}],
+                "next_day": [],
+                "previous_day": [{"date": "2026-11-28", "time": "23:00", "price": 0.9}],
+                "current_month": 240,
+            },
+        )
+
+    def test_api_ensure_auth_distinguishes_auth_and_connection_errors(self) -> None:
+        client = api_mod.GreenelyApi("user@example.com", "secret")
+        client.set_facility_id("555")
+
+        # 401 on login -> GreenelyAuthError (and check_auth returns False)
+        unauth = MagicMock(status_code=401, text="Unauthorized")
+        with patch.object(api_mod.httpx, "post", return_value=unauth):
+            with self.assertRaises(api_mod.GreenelyAuthError):
+                client.ensure_auth()
+            self.assertFalse(client.check_auth())
+
+        # 503 on login -> GreenelyConnectionError (not auth error)
+        unavailable = MagicMock(status_code=503, text="Service Unavailable")
+        with (
+            patch.object(api_mod.httpx, "post", return_value=unavailable),
+            self.assertRaises(api_mod.GreenelyConnectionError),
+        ):
+            client.ensure_auth()
+
+        # Network error -> GreenelyConnectionError
+        with (
+            patch.object(
+                api_mod.httpx, "post", side_effect=api_mod.httpx.HTTPError("timeout")
+            ),
+            self.assertRaises(api_mod.GreenelyConnectionError),
+        ):
+            client.ensure_auth()
+
+        # 200 on login sets JWT; subsequent 503 on checkauth raises ConnectionError
+        ok_login = MagicMock(status_code=200)
+        ok_login.json.return_value = {"jwt": "tok123"}
+        with patch.object(api_mod.httpx, "post", return_value=ok_login):
+            client.ensure_auth()
+        self.assertEqual(client._jwt, "JWT tok123")
+
+        with (
+            patch.object(client, "_get", return_value=unavailable),
+            self.assertRaises(api_mod.GreenelyConnectionError),
+        ):
+            client.ensure_auth()
+
+        # Expired JWT (401 on checkauth) triggers re-login
+        expired = MagicMock(status_code=401, text="expired")
+        with (
+            patch.object(client, "_get", return_value=expired),
+            patch.object(api_mod.httpx, "post", return_value=ok_login) as mock_post,
+        ):
+            client.ensure_auth()
+        mock_post.assert_called_once()
+
+    def test_api_spot_price_and_monthly_cost_use_reference_date(self) -> None:
+        client = api_mod.GreenelyApi("user@example.com", "secret")
+        client.set_facility_id("555")
+        ok = MagicMock(status_code=200)
+        ok.json.return_value = {"data": {}}
+
+        with patch.object(client, "_get", return_value=ok) as mock_get:
+            client.get_spot_price(date(2026, 11, 29))
+            client.get_monthly_cost(date(2026, 11, 29))
+
+        self.assertIn(
+            "/555/spot-price?from=2026-11-28&to=2026-12-01&resolution=hourly",
+            mock_get.call_args_list[0].args[0],
+        )
+        self.assertIn(
+            "/555/consumption?from=2026-11-01&to=2026-12-01&resolution=daily&unit=currency&operation=sum",
+            mock_get.call_args_list[1].args[0],
+        )
+
+        # Returns None on error so coordinators mark entities unavailable
+        with patch.object(client, "_get", return_value=None):
+            self.assertIsNone(client.get_spot_price(date(2026, 11, 29)))
+            self.assertIsNone(client.get_monthly_cost(date(2026, 11, 29)))
 
     def test_api_get_facility_id_picks_primary(self) -> None:
         client = api_mod.GreenelyApi("user@example.com", "secret")
@@ -807,9 +1034,10 @@ class TestSensorsAndApi(unittest.TestCase):
 
         entry = FakeEntry()
         fake_api = MagicMock()
-        fake_api.check_auth.return_value = True
         fake_api.get_hourly_usage.return_value = {}
         fake_api.get_hourly_cost.return_value = {}
+        fake_api.get_spot_price.return_value = {"data": {}}
+        fake_api.get_monthly_cost.return_value = {}
 
         with (
             patch.object(init_mod, "GreenelyApi", return_value=fake_api),
@@ -820,9 +1048,12 @@ class TestSensorsAndApi(unittest.TestCase):
             ok = asyncio.run(init_mod.async_setup_entry(hass, entry))
             self.assertTrue(ok)
             coord = entry.runtime_data.statistics_coordinator
+            prices_coord = entry.runtime_data.prices_coordinator
             self.assertIsNotNone(coord)
+            self.assertIsNotNone(prices_coord)
             self.assertEqual(len(coord._listeners), 1)
             self.assertIs(coord.config_entry, entry)
+            self.assertIs(prices_coord.config_entry, entry)
             self.assertEqual(
                 [type(e).__name__ for e in added_entities],
                 ["GreenelyYesterdayUsageSensor", "GreenelyPricesSensor"],
@@ -833,6 +1064,29 @@ class TestSensorsAndApi(unittest.TestCase):
             for cb in unload_callbacks:
                 cb()
             self.assertEqual(len(coord._listeners), 0)
+
+    def test_setup_entry_raises_auth_failed_or_not_ready(self) -> None:
+        hass = HomeAssistant()
+        entry = types.SimpleNamespace(
+            entry_id="entry_auth",
+            data={"email": "a@b.se", "password": "bad", "facility_id": 1234},
+            options={},
+        )
+
+        fake_api = MagicMock()
+        fake_api.ensure_auth.side_effect = api_mod.GreenelyAuthError("bad password")
+        with (
+            patch.object(init_mod, "GreenelyApi", return_value=fake_api),
+            self.assertRaises(ConfigEntryAuthFailed),
+        ):
+            asyncio.run(init_mod.async_setup_entry(hass, entry))
+
+        fake_api.ensure_auth.side_effect = api_mod.GreenelyConnectionError("offline")
+        with (
+            patch.object(init_mod, "GreenelyApi", return_value=fake_api),
+            self.assertRaises(ConfigEntryNotReady),
+        ):
+            asyncio.run(init_mod.async_setup_entry(hass, entry))
 
 
 class TestConfigFlow(unittest.TestCase):
@@ -898,15 +1152,16 @@ class TestConfigFlow(unittest.TestCase):
         self.assertTrue(result["options"]["energy_statistics"])
 
     def test_step_user_errors(self) -> None:
-        for auth_ok, facilities, expected_error in (
-            (False, [], "invalid_auth"),
-            (True, None, "cannot_connect"),
-            (True, [], "no_facilities"),
+        for auth_effect, facilities, expected_error in (
+            (api_mod.GreenelyAuthError("bad creds"), [], "invalid_auth"),
+            (api_mod.GreenelyConnectionError("offline"), [], "cannot_connect"),
+            (None, None, "cannot_connect"),
+            (None, [], "no_facilities"),
         ):
             flow = cf_mod.GreenelyConfigFlow()
             flow.hass = HomeAssistant()
             fake_api = MagicMock()
-            fake_api.check_auth.return_value = auth_ok
+            fake_api.ensure_auth.side_effect = auth_effect
             fake_api.get_facility_ids.return_value = facilities
             with patch.object(cf_mod, "GreenelyApi", return_value=fake_api):
                 res = asyncio.run(
@@ -915,6 +1170,61 @@ class TestConfigFlow(unittest.TestCase):
             self.assertEqual(res["type"], "form")
             self.assertEqual(res["step_id"], "user")
             self.assertEqual(res["errors"], {"base": expected_error})
+
+    def test_reauth_flow_updates_credentials_and_guards_facility(self) -> None:
+        entry = types.SimpleNamespace(
+            data={"email": "old@b.se", "password": "old", "facility_id": 200},
+            options={"facility_id": 200},
+        )
+        flow = cf_mod.GreenelyConfigFlow()
+        flow.hass = HomeAssistant()
+        flow._reauth_entry = entry
+
+        # Initial step shows reauth_confirm with existing email pre-filled
+        form = asyncio.run(flow.async_step_reauth(entry.data))
+        self.assertEqual(form["type"], "form")
+        self.assertEqual(form["step_id"], "reauth_confirm")
+        defaults = {m.schema: m.default for m in form["data_schema"]}
+        self.assertEqual(defaults["email"], "old@b.se")
+
+        # Invalid password re-renders form with invalid_auth error
+        bad_api = MagicMock()
+        bad_api.ensure_auth.side_effect = api_mod.GreenelyAuthError("invalid")
+        with patch.object(cf_mod, "GreenelyApi", return_value=bad_api):
+            err_res = asyncio.run(
+                flow.async_step_reauth_confirm(
+                    {"email": "old@b.se", "password": "wrong"}
+                )
+            )
+        self.assertEqual(err_res["type"], "form")
+        self.assertEqual(err_res["errors"], {"base": "invalid_auth"})
+
+        # Account that does not own facility 200 aborts with wrong_account
+        wrong_api = MagicMock()
+        wrong_api.get_facility_ids.return_value = [{"id": 999, "is_primary": True}]
+        with patch.object(cf_mod, "GreenelyApi", return_value=wrong_api):
+            wrong_res = asyncio.run(
+                flow.async_step_reauth_confirm(
+                    {"email": "other@b.se", "password": "pw"}
+                )
+            )
+        self.assertEqual(wrong_res["type"], "abort")
+        self.assertEqual(wrong_res["reason"], "wrong_account")
+
+        # Valid account owning facility 200 updates credentials and reloads
+        good_api = MagicMock()
+        good_api.get_facility_ids.return_value = [{"id": 200, "is_primary": True}]
+        with patch.object(cf_mod, "GreenelyApi", return_value=good_api):
+            ok_res = asyncio.run(
+                flow.async_step_reauth_confirm(
+                    {"email": "new@b.se", "password": "newpw"}
+                )
+            )
+        self.assertEqual(ok_res["type"], "abort")
+        self.assertEqual(ok_res["reason"], "reauth_successful")
+        self.assertEqual(entry.data["email"], "new@b.se")
+        self.assertEqual(entry.data["password"], "newpw")
+        self.assertEqual(entry.data["facility_id"], 200)
 
     def test_options_flow_preserves_facility_id(self) -> None:
         entry = types.SimpleNamespace(
