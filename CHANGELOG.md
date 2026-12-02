@@ -11,6 +11,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Refined Home Assistant Marketplace integration categories in `manifest.json` to `energy.meters_monitoring` and `energy.energy_prices`.
 - Restricted GitHub Actions workflows (`hacs.yaml`, `hassfest.yaml`, `tests.yaml`) to `contents: read` permissions.
 - Restructured `tests/` into Home Assistant's 1-file-per-module layout (`test_init.py`, `test_api.py`, `test_config_flow.py`, `test_prices.py`, `test_sensor.py`, `test_statistics.py`, `test_metadata.py`) with shared stubs in `tests/common.py`.
+- Switched the unit test workflow (`tests.yaml`) to run via `pytest` with `pytest-cov` and generate a Cobertura `coverage.xml` report.
 
 ## [1.0.2] - 2026-11-30
 
