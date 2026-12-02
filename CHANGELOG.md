@@ -5,6 +5,22 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.0.3] - Unreleased
+
+### Changed
+- Refined Home Assistant Marketplace integration categories in `manifest.json` to `energy.meters_monitoring` and `energy.energy_prices`.
+- Restricted GitHub Actions workflows (`hacs.yaml`, `hassfest.yaml`, `tests.yaml`) to `contents: read` permissions.
+- Restructured `tests/` into Home Assistant's 1-file-per-module layout (`test_init.py`, `test_api.py`, `test_config_flow.py`, `test_prices.py`, `test_sensor.py`, `test_statistics.py`, `test_metadata.py`) with shared stubs in `tests/common.py`.
+
+## [1.0.2] - 2026-11-30
+
+### Added
+- Spot price dashboard and template sensor examples in `documentation/dashboards.md` (`apexcharts-card`, built-in Markdown card, and `configuration.yaml` template sensors).
+
+### Changed
+- Updated screenshots under `documentation/screenshots/` to match the `Greenely Energy` integration name and domain.
+- Updated `README.md` with GitHub release badges, fork attribution/coexistence note, and a link to `documentation/dashboards.md`.
+
 ## [1.0.1] - 2026-11-29
 
 ### Changed

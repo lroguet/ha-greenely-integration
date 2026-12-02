@@ -1,7 +1,7 @@
 {
   "domain": "greenely_energy",
   "name": "Greenely Energy",
-  "categories": ["energy"],
+  "categories": ["energy.meters_monitoring", "energy.energy_prices"],
   "codeowners": ["@lroguet"],
   "config_flow": true,
   "dependencies": ["recorder"],
@@ -10,5 +10,5 @@
   "iot_class": "cloud_polling",
   "issue_tracker": "https://github.com/lroguet/ha-greenely-integration/issues",
   "requirements": [],
-  "version": "1.0.1"
+  "version": "1.0.3"
 }
