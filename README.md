@@ -7,8 +7,6 @@
 
 Custom component to import hourly electricity usage, cost, and spot prices from [Greenely](https://www.greenely.se/) into [Home Assistant](https://www.home-assistant.io/).
 
-**Greenely Energy** (this integration) is a fork of [sensor.greenely](https://github.com/linsvensson/sensor.greenely) by [linsvensson](https://github.com/linsvensson). **Greenely Energy** stores data in its own domain within Home Assistant so you can install and run _both_ integrations at the same time if you want to. Because Greenely doesn't provide an open public API, this integration accesses your account data using the mobile app API (polling hourly for electricity usage/cost statistics and every 10 minutes for spot prices).
-
 ## Features
 - **Native Energy Dashboard support (Long-Term Statistics):** Imports finalized hourly kWh consumption and hourly electricity cost directly into Home Assistant's recorder as external statistics—no helpers or Spook required.
 - **Yesterday's Usage sensor (`sensor.greenely_energy_yesterday_usage`):** Lightweight `kWh` sensor computed from the hourly data (zero extra API calls).
@@ -97,3 +95,7 @@ logger:
   logs:
     custom_components.greenely_energy: debug
 ```
+
+## Credits
+
+**Greenely Energy** (this integration) started as a fork of [sensor.greenely](https://github.com/linsvensson/sensor.greenely) by [linsvensson](https://github.com/linsvensson). **Greenely Energy** stores data in its own domain within Home Assistant so you can install and run _both_ integrations at the same time if you want to. Because Greenely doesn't provide an open public API, this integration accesses your account data using the mobile app API (polling hourly for electricity usage/cost statistics and every 10 minutes for spot prices).
