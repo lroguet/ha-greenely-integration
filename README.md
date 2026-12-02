@@ -1,5 +1,7 @@
 ![GitHub Release](https://img.shields.io/github/v/release/lroguet/ha-greenely-integration)
 ![GitHub Release Date](https://img.shields.io/github/release-date/lroguet/ha-greenely-integration)
+![Codecov](https://img.shields.io/codecov/c/github/lroguet/ha-greenely-integration)
+
 
 # Greenely Energy
 
