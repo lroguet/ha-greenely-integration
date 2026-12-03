@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.1.0] - Unreleased
+## [1.1.0] - 2026-12-03
 
 ### Added
 - Relative price level enum sensor (`sensor.greenely_energy_price_level`) classifying the current hour's spot price as `very_cheap`, `cheap`, `normal`, `expensive`, or `very_expensive` relative to today's 24-hour average, with `reference_average` and `price_ratio` attributes and English/Swedish state translations ([#1](https://github.com/lroguet/ha-greenely-integration/issues/1)).
@@ -16,6 +16,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Restricted GitHub Actions workflows (`hacs.yaml`, `hassfest.yaml`, `tests.yaml`) to `contents: read` permissions.
 - Restructured `tests/` into Home Assistant's 1-file-per-module layout (`test_init.py`, `test_api.py`, `test_config_flow.py`, `test_prices.py`, `test_sensor.py`, `test_statistics.py`, `test_metadata.py`) with shared stubs in `tests/common.py`.
 - Switched the unit test workflow (`tests.yaml`) to run via `pytest` with `pytest-cov` and generate a Cobertura `coverage.xml` report.
+- Added Codecov coverage badge and refined the Energy Dashboard introduction and Credits section in `README.md`.
 
 ## [1.0.2] - 2026-11-30
 
