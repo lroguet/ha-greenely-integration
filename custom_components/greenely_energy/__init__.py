@@ -97,6 +97,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
             config_entry=entry,
         )
         await prices_coordinator.async_config_entry_first_refresh()
+        entry.async_on_unload(
+            prices_coordinator.async_register_hour_boundary_listener()
+        )
 
     entry.runtime_data = GreenelyData(
         api=api,

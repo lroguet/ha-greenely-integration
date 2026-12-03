@@ -82,6 +82,7 @@ class TestInit(unittest.TestCase):
             self.assertIsNotNone(coord)
             self.assertIsNotNone(prices_coord)
             self.assertEqual(len(coord._listeners), 1)
+            self.assertEqual(len(hass._time_change_listeners), 1)
             self.assertIs(coord.config_entry, entry)
             self.assertIs(prices_coord.config_entry, entry)
             self.assertEqual(
@@ -98,6 +99,7 @@ class TestInit(unittest.TestCase):
             for cb in unload_callbacks:
                 cb()
             self.assertEqual(len(coord._listeners), 0)
+            self.assertEqual(len(hass._time_change_listeners), 0)
 
     def test_setup_entry_raises_auth_failed_or_not_ready(self) -> None:
         hass = HomeAssistant()

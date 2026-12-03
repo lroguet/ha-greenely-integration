@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import base64
 from datetime import date, datetime, timedelta
 import json
 import logging
 import threading
+import time
 from typing import Any
 
 import httpx
@@ -14,6 +16,37 @@ _LOGGER = logging.getLogger(__name__)
 
 DEFAULT_TIMEOUT = 30.0
 AUTH_ERROR_STATUS_CODES = frozenset({400, 401, 403})
+RETRY_AUTH_STATUS_CODES = frozenset({401, 403})
+JWT_EXPIRY_MARGIN_SECONDS = 60.0
+
+
+def _jwt_is_expiring(
+    jwt_header: str,
+    margin_seconds: float = JWT_EXPIRY_MARGIN_SECONDS,
+    now_ts: float | None = None,
+) -> bool:
+    """Return True if jwt_header has an exp claim within margin_seconds of now."""
+    stripped = jwt_header.strip() if isinstance(jwt_header, str) else ""
+    if not stripped:
+        return False
+    token = stripped.split()[-1]
+    parts = token.split(".")
+    if len(parts) != 3:
+        return False
+    payload_segment = parts[1]
+    padded = payload_segment + "=" * (-len(payload_segment) % 4)
+    try:
+        decoded = base64.urlsafe_b64decode(padded.encode("ascii"))
+        payload = json.loads(decoded.decode("utf-8"))
+    except (ValueError, TypeError, UnicodeDecodeError, json.JSONDecodeError):
+        return False
+    if not isinstance(payload, dict):
+        return False
+    exp = payload.get("exp")
+    if isinstance(exp, bool) or not isinstance(exp, (int, float)):
+        return False
+    current_ts = time.time() if now_ts is None else now_ts
+    return current_ts >= float(exp) - margin_seconds
 
 
 class GreenelyApiError(Exception):
@@ -45,14 +78,14 @@ class GreenelyApi:
         self._email = email
         self._password = password
         self._facility_id = "primary"
-        self._auth_lock = threading.Lock()
+        self._auth_lock = threading.RLock()
 
     def set_facility_id(self, facility_id: str | int) -> None:
         _LOGGER.debug("Setting facility id to %s", facility_id)
         self._facility_id = str(facility_id)
 
-    def _get(self, url: str) -> httpx.Response | None:
-        """Perform an authenticated GET request with error handling."""
+    def _raw_get(self, url: str) -> httpx.Response | None:
+        """Perform a single HTTP GET request with error handling."""
         try:
             return httpx.get(
                 url, headers=dict(self._headers), timeout=DEFAULT_TIMEOUT
@@ -60,6 +93,25 @@ class GreenelyApi:
         except httpx.HTTPError as err:
             _LOGGER.error("HTTP error fetching %s: %s", url, err)
             return None
+
+    def _get(self, url: str) -> httpx.Response | None:
+        """Perform an authenticated GET request, retrying once on 401/403."""
+        if not self._jwt or _jwt_is_expiring(self._jwt):
+            self.ensure_auth()
+
+        used_jwt = self._jwt
+        response = self._raw_get(url)
+        if response is not None and response.status_code in RETRY_AUTH_STATUS_CODES:
+            _LOGGER.debug(
+                "Greenely API returned HTTP %s for %s; refreshing JWT and retrying",
+                response.status_code,
+                url,
+            )
+            with self._auth_lock:
+                if self._jwt == used_jwt:
+                    self._login_unlocked()
+            response = self._raw_get(url)
+        return response
 
     def get_monthly_cost(
         self, reference_date: date | None = None
@@ -168,23 +220,34 @@ class GreenelyApi:
             _LOGGER.error("Failed to fetch facility ids %s", result)
         return None
 
-    def ensure_auth(self) -> None:
-        """Ensure a valid JWT is present, raising typed errors on failure."""
+    def ensure_auth(self, force_check: bool = False) -> None:
+        """Ensure a valid JWT is cached, refreshing proactively if missing or expiring."""
         with self._auth_lock:
-            if self._jwt:
-                result = self._get(self._url_check_auth)
-                if result is None:
-                    raise GreenelyConnectionError(
-                        "Failed to reach Greenely auth endpoint"
-                    )
-                if result.status_code == httpx.codes.ok:
-                    _LOGGER.debug("jwt is valid!")
-                    return
-                if result.status_code >= 500 or result.status_code == 429:
-                    raise GreenelyConnectionError(
-                        f"Greenely auth check failed with HTTP {result.status_code}"
-                    )
-                _LOGGER.debug("jwt expired or invalid (%s), logging in again", result.status_code)
+            if not self._jwt:
+                self._login_unlocked()
+                return
+            if _jwt_is_expiring(self._jwt):
+                _LOGGER.debug("Cached JWT is expiring or expired; logging in again")
+                self._login_unlocked()
+                return
+            if not force_check:
+                return
+
+            result = self._raw_get(self._url_check_auth)
+            if result is None:
+                raise GreenelyConnectionError(
+                    "Failed to reach Greenely auth endpoint"
+                )
+            if result.status_code == httpx.codes.ok:
+                _LOGGER.debug("jwt is valid!")
+                return
+            if result.status_code >= 500 or result.status_code == 429:
+                raise GreenelyConnectionError(
+                    f"Greenely auth check failed with HTTP {result.status_code}"
+                )
+            _LOGGER.debug(
+                "jwt expired or invalid (%s), logging in again", result.status_code
+            )
             self._login_unlocked()
 
     def check_auth(self) -> bool:

@@ -381,6 +381,16 @@ class TestStatisticsCoordinator(unittest.TestCase):
         with self.assertRaises(ConfigEntryAuthFailed):
             asyncio.run(coord._async_update_data())
 
+        # Auth error surfaced during get_hourly_cost must also trigger ConfigEntryAuthFailed
+        api.ensure_auth.side_effect = None
+        api.get_hourly_usage.return_value = {}
+        api.get_hourly_cost.side_effect = api_mod.GreenelyAuthError("rejected")
+        with (
+            patch.object(stats_mod, "get_last_statistics", return_value={}),
+            self.assertRaises(ConfigEntryAuthFailed),
+        ):
+            asyncio.run(coord._async_update_data())
+
     def test_connection_error_raises_update_failed(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()

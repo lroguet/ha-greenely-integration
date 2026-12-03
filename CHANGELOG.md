@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.1.1] - Unreleased
+
+### Changed
+- Cached JWT authentication with proactive `exp` refresh and thread-safe retry-on-`401`/`403`, eliminating per-poll `GET /v1/checkauth` requests while preserving automatic reauthentication on invalid credentials.
+- Replaced 10-minute spot-price polling with local `:00:01` hour-boundary state rollover (zero API calls, including automatic midnight schedule rotation), 15-minute day-ahead checks starting at 13:00 until a full day-ahead schedule (`>= 23` hours, DST-safe) is published, and hourly `current_month` cost refreshes (~85% fewer daily API requests). Transient spot-price fetch failures preserve valid cached today schedules instead of marking price sensors unavailable.
+
 ## [1.1.0] - 2026-12-03
 
 ### Added

@@ -2,8 +2,11 @@
 
 from __future__ import annotations
 
+import base64
 from datetime import date
 import importlib
+import json
+import time
 import unittest
 from unittest.mock import MagicMock, patch
 
@@ -17,10 +20,21 @@ install_ha_stubs()
 api_mod = importlib.import_module("custom_components.greenely_energy.api")
 
 
+def _make_jwt(exp: int) -> str:
+    """Build an unsigned test JWT with the given numeric exp claim."""
+    header = base64.urlsafe_b64encode(b'{"alg":"HS256","typ":"JWT"}').decode().rstrip("=")
+    payload = (
+        base64.urlsafe_b64encode(json.dumps({"exp": exp}).encode("utf-8"))
+        .decode()
+        .rstrip("=")
+    )
+    return f"{header}.{payload}.sig"
+
+
 class TestGreenelyApi(unittest.TestCase):
     """Tests for GreenelyApi authentication and endpoint methods."""
 
-    def test_api_ensure_auth_distinguishes_auth_and_connection_errors(self) -> None:
+    def test_api_ensure_auth_caches_jwt_and_checks_when_forced(self) -> None:
         client = api_mod.GreenelyApi("user@example.com", "secret")
         client.set_facility_id("555")
 
@@ -48,27 +62,124 @@ class TestGreenelyApi(unittest.TestCase):
         ):
             client.ensure_auth()
 
-        # 200 on login sets JWT; subsequent 503 on checkauth raises ConnectionError
+        # 200 on login sets JWT; subsequent ensure_auth() skips /v1/checkauth (0 HTTP calls)
         ok_login = MagicMock(status_code=200)
-        ok_login.json.return_value = {"jwt": "tok123"}
+        ok_login.json.return_value = {"jwt": _make_jwt(int(time.time()) + 3600)}
         with patch.object(api_mod.httpx, "post", return_value=ok_login):
             client.ensure_auth()
-        self.assertEqual(client._jwt, "JWT tok123")
+        self.assertTrue(client._jwt.startswith("JWT "))
 
         with (
-            patch.object(client, "_get", return_value=unavailable),
-            self.assertRaises(api_mod.GreenelyConnectionError),
+            patch.object(client, "_raw_get") as mock_raw_get,
+            patch.object(api_mod.httpx, "post") as mock_post,
         ):
             client.ensure_auth()
+        mock_raw_get.assert_not_called()
+        mock_post.assert_not_called()
 
-        # Expired JWT (401 on checkauth) triggers re-login
-        expired = MagicMock(status_code=401, text="expired")
+        # Expiring JWT triggers proactive re-login without calling /v1/checkauth
+        client._jwt = f"JWT {_make_jwt(int(time.time()) + 10)}"
         with (
-            patch.object(client, "_get", return_value=expired),
+            patch.object(client, "_raw_get") as mock_raw_get,
             patch.object(api_mod.httpx, "post", return_value=ok_login) as mock_post,
         ):
             client.ensure_auth()
+        mock_raw_get.assert_not_called()
         mock_post.assert_called_once()
+
+        # Explicit force_check=True hits /v1/checkauth and handles 503 vs 401
+        with (
+            patch.object(client, "_raw_get", return_value=unavailable),
+            self.assertRaises(api_mod.GreenelyConnectionError),
+        ):
+            client.ensure_auth(force_check=True)
+
+        expired = MagicMock(status_code=401, text="expired")
+        with (
+            patch.object(client, "_raw_get", return_value=expired),
+            patch.object(api_mod.httpx, "post", return_value=ok_login) as mock_post,
+        ):
+            client.ensure_auth(force_check=True)
+        mock_post.assert_called_once()
+
+    def test_api_get_retries_once_on_401_and_skips_retry_on_400(self) -> None:
+        client = api_mod.GreenelyApi("user@example.com", "secret")
+        client.set_facility_id("555")
+        client._jwt = f"JWT {_make_jwt(int(time.time()) + 3600)}"
+        client._headers["Authorization"] = client._jwt
+
+        fresh_jwt = _make_jwt(int(time.time()) + 7200)
+        ok_login = MagicMock(status_code=200)
+        ok_login.json.return_value = {"jwt": fresh_jwt}
+        unauth = MagicMock(status_code=401, text="Unauthorized")
+        ok_data = MagicMock(status_code=200)
+        ok_data.json.return_value = {"data": {"ok": True}}
+
+        # 401 triggers single re-login and retries the GET once
+        with (
+            patch.object(api_mod.httpx, "get", side_effect=[unauth, ok_data]) as mock_get,
+            patch.object(api_mod.httpx, "post", return_value=ok_login) as mock_post,
+        ):
+            resp = client._get("https://api2.greenely.com/v1/facilities/555/spot-price")
+        self.assertIs(resp, ok_data)
+        self.assertEqual(mock_get.call_count, 2)
+        mock_post.assert_called_once()
+        self.assertEqual(client._jwt, f"JWT {fresh_jwt}")
+
+        # 400 does NOT trigger auth retry (e.g. get_hourly_cost parameter fallback)
+        bad_req = MagicMock(status_code=400, text="bad request")
+        with (
+            patch.object(api_mod.httpx, "get", return_value=bad_req) as mock_get,
+            patch.object(api_mod.httpx, "post") as mock_post,
+        ):
+            resp_400 = client._get("https://api2.greenely.com/v1/facilities/555/consumption")
+        self.assertIs(resp_400, bad_req)
+        mock_get.assert_called_once()
+        mock_post.assert_not_called()
+
+        # Re-login auth rejection during 401 retry raises GreenelyAuthError
+        bad_login = MagicMock(status_code=401, text="bad credentials")
+        with (
+            patch.object(api_mod.httpx, "get", return_value=unauth),
+            patch.object(api_mod.httpx, "post", return_value=bad_login),
+            self.assertRaises(api_mod.GreenelyAuthError),
+        ):
+            client._get("https://api2.greenely.com/v1/facilities/555/spot-price")
+
+        # Re-login 503 during 401 retry raises GreenelyConnectionError
+        client._jwt = f"JWT {_make_jwt(int(time.time()) + 3600)}"
+        unavailable = MagicMock(status_code=503, text="unavailable")
+        with (
+            patch.object(api_mod.httpx, "get", return_value=unauth),
+            patch.object(api_mod.httpx, "post", return_value=unavailable),
+            self.assertRaises(api_mod.GreenelyConnectionError),
+        ):
+            client._get("https://api2.greenely.com/v1/facilities/555/spot-price")
+
+        # Double-checked lock: if another thread already rotated _jwt, skip redundant login
+        rotated_jwt = f"JWT {_make_jwt(int(time.time()) + 9000)}"
+
+        def fake_get_with_concurrent_rotation(*_args, **_kwargs):
+            if client._jwt != rotated_jwt:
+                client._jwt = rotated_jwt
+                client._headers["Authorization"] = rotated_jwt
+                return unauth
+            return ok_data
+
+        client._jwt = f"JWT {_make_jwt(int(time.time()) + 3600)}"
+        client._headers["Authorization"] = client._jwt
+        with (
+            patch.object(
+                api_mod.httpx, "get", side_effect=fake_get_with_concurrent_rotation
+            ) as mock_get,
+            patch.object(client, "_login_unlocked") as mock_login,
+        ):
+            resp_rotated = client._get(
+                "https://api2.greenely.com/v1/facilities/555/spot-price"
+            )
+        self.assertIs(resp_rotated, ok_data)
+        self.assertEqual(mock_get.call_count, 2)
+        mock_login.assert_not_called()
 
     def test_api_spot_price_and_monthly_cost_use_reference_date(self) -> None:
         client = api_mod.GreenelyApi("user@example.com", "secret")

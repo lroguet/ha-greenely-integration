@@ -79,12 +79,13 @@ class GreenelyHub:
         """Authenticate with Greenely and return all facilities on the account."""
         try:
             await self.hass.async_add_executor_job(self.api.ensure_auth)
+            facilities = await self.hass.async_add_executor_job(
+                self.api.get_facility_ids
+            )
         except GreenelyAuthError as err:
             raise InvalidAuth from err
         except GreenelyConnectionError as err:
             raise CannotConnect from err
-
-        facilities = await self.hass.async_add_executor_job(self.api.get_facility_ids)
         if facilities is None:
             raise CannotConnect
 

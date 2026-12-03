@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import datetime
 from enum import IntEnum
 from pathlib import Path
@@ -72,8 +73,19 @@ def install_ha_stubs() -> None:
     class HomeAssistant:
         config = types.SimpleNamespace(currency="SEK")
 
+        def __init__(self):
+            self._time_change_listeners = []
+
         async def async_add_executor_job(self, func, *args):
             return func(*args)
+
+        def async_create_task(self, coro):
+            try:
+                loop = asyncio.get_running_loop()
+                return loop.create_task(coro)
+            except RuntimeError:
+                coro.close()
+                return None
 
     core_mod.HomeAssistant = HomeAssistant  # type: ignore[attr-defined]
     core_mod.ServiceCall = object  # type: ignore[attr-defined]
@@ -255,6 +267,13 @@ def install_ha_stubs() -> None:
 
             return _remove
 
+        def async_update_listeners(self):
+            for update_callback in list(self._listeners):
+                update_callback()
+
+        async def async_request_refresh(self):
+            return await self.async_refresh()
+
         async def async_refresh(self):
             self.data = await self._async_update_data()
             return self.data
@@ -362,6 +381,25 @@ def install_ha_stubs() -> None:
     ep_mod = types.ModuleType("homeassistant.helpers.entity_platform")
     ep_mod.AddEntitiesCallback = object  # type: ignore[attr-defined]
     sys.modules["homeassistant.helpers.entity_platform"] = ep_mod
+
+    event_mod = types.ModuleType("homeassistant.helpers.event")
+
+    def async_track_time_change(
+        hass, action, *, hour=None, minute=None, second=None
+    ):
+        entry = (action, {"hour": hour, "minute": minute, "second": second})
+        listeners = getattr(hass, "_time_change_listeners", None)
+        if listeners is not None:
+            listeners.append(entry)
+
+        def _unsub():
+            if listeners is not None and entry in listeners:
+                listeners.remove(entry)
+
+        return _unsub
+
+    event_mod.async_track_time_change = async_track_time_change  # type: ignore[attr-defined]
+    sys.modules["homeassistant.helpers.event"] = event_mod
 
     if "voluptuous" not in sys.modules:
         vol_mod = types.ModuleType("voluptuous")

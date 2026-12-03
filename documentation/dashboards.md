@@ -9,7 +9,7 @@ This guide provides ready-to-use Home Assistant dashboard cards and template sen
 
 ## 1. 72-Hour Spot Price Chart (`apexcharts-card`)
 
-Displays **Yesterday**, **Today**, and **Tomorrow** as color-coded hourly bars on a single 72-hour timeline with a **`Now`** marker and min/max indicators. Tomorrow's section stays blank until Greenely publishes tomorrow's prices and fills in automatically on the next 10-minute poll.
+Displays **Yesterday**, **Today**, and **Tomorrow** as color-coded hourly bars on a single 72-hour timeline with a **`Now`** marker and min/max indicators. Tomorrow's section stays blank until Greenely publishes tomorrow's prices and fills in automatically once published.
 
 **Prerequisite:** Install [`apexcharts-card`](https://github.com/RomRider/apexcharts-card) via **Settings → Marketplace** (or HACS).
 

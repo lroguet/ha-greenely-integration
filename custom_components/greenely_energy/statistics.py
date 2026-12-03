@@ -325,54 +325,54 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         """Fetch new hourly usage and cost into Home Assistant LTS."""
         try:
             await self.hass.async_add_executor_job(self._api.ensure_auth)
+
+            local_tz = dt_util.get_default_time_zone()
+            now_local = dt_util.now(local_tz)
+            yesterday_local = now_local.date() - timedelta(days=1)
+
+            consumption_id = make_statistic_id(
+                self._facility_id, CONSUMPTION_STATISTIC_SUFFIX
+            )
+            consumption_entries = await self._async_sync_series(
+                metadata=build_energy_metadata(
+                    consumption_id,
+                    f"Greenely Energy {self._facility_id} Electricity Consumption",
+                ),
+                fetch_fn=self._api.get_hourly_usage,
+                value_key="usage",
+                scale_divisor=ENERGY_SCALE_DIVISOR,
+                allow_negative=False,
+            )
+
+            yesterday_kwh = await self._async_resolve_yesterday_usage(
+                consumption_id=consumption_id,
+                fetched_entries=consumption_entries,
+                yesterday_local=yesterday_local,
+                local_tz=local_tz,
+            )
+
+            currency = getattr(getattr(self.hass, "config", None), "currency", None)
+            cost_id = make_statistic_id(self._facility_id, COST_STATISTIC_SUFFIX)
+            try:
+                await self._async_sync_series(
+                    metadata=build_cost_metadata(
+                        cost_id,
+                        f"Greenely Energy {self._facility_id} Electricity Cost",
+                        currency=currency or DEFAULT_CURRENCY,
+                    ),
+                    fetch_fn=self._api.get_hourly_cost,
+                    value_key="cost",
+                    scale_divisor=COST_SCALE_DIVISOR,
+                    allow_negative=True,
+                )
+            except (UpdateFailed, GreenelyConnectionError) as err:
+                _LOGGER.warning("Skipping Greenely electricity cost statistics: %s", err)
         except GreenelyAuthError as err:
             raise ConfigEntryAuthFailed(
                 "Invalid Greenely credentials; please reauthenticate"
             ) from err
         except GreenelyConnectionError as err:
             raise UpdateFailed(f"Unable to connect to Greenely API: {err}") from err
-
-        local_tz = dt_util.get_default_time_zone()
-        now_local = dt_util.now(local_tz)
-        yesterday_local = now_local.date() - timedelta(days=1)
-
-        consumption_id = make_statistic_id(
-            self._facility_id, CONSUMPTION_STATISTIC_SUFFIX
-        )
-        consumption_entries = await self._async_sync_series(
-            metadata=build_energy_metadata(
-                consumption_id,
-                f"Greenely Energy {self._facility_id} Electricity Consumption",
-            ),
-            fetch_fn=self._api.get_hourly_usage,
-            value_key="usage",
-            scale_divisor=ENERGY_SCALE_DIVISOR,
-            allow_negative=False,
-        )
-
-        yesterday_kwh = await self._async_resolve_yesterday_usage(
-            consumption_id=consumption_id,
-            fetched_entries=consumption_entries,
-            yesterday_local=yesterday_local,
-            local_tz=local_tz,
-        )
-
-        currency = getattr(getattr(self.hass, "config", None), "currency", None)
-        cost_id = make_statistic_id(self._facility_id, COST_STATISTIC_SUFFIX)
-        try:
-            await self._async_sync_series(
-                metadata=build_cost_metadata(
-                    cost_id,
-                    f"Greenely Energy {self._facility_id} Electricity Cost",
-                    currency=currency or DEFAULT_CURRENCY,
-                ),
-                fetch_fn=self._api.get_hourly_cost,
-                value_key="cost",
-                scale_divisor=COST_SCALE_DIVISOR,
-                allow_negative=True,
-            )
-        except UpdateFailed as err:
-            _LOGGER.warning("Skipping Greenely electricity cost statistics: %s", err)
 
         return GreenelyStatisticsData(
             yesterday_usage_kwh=yesterday_kwh,
