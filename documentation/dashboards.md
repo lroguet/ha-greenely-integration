@@ -185,3 +185,24 @@ template:
           {% set avg = (prices | map(attribute='price') | sum) / (prices | length) %}
           {{ current < avg }}
 ```
+
+---
+
+## 4. Automation Example (`sensor.greenely_energy_price_level`)
+
+Use `sensor.greenely_energy_price_level` to trigger automations during relatively cheap hours (`very_cheap` or `cheap`) without hardcoded SEK thresholds that go stale across seasons:
+
+```yaml
+alias: "Run EV charger during cheap electricity hours"
+mode: single
+triggers:
+  - trigger: state
+    entity_id: sensor.greenely_energy_price_level
+    to:
+      - very_cheap
+      - cheap
+actions:
+  - action: switch.turn_on
+    target:
+      entity_id: switch.ev_charger
+```

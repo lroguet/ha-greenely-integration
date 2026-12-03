@@ -27,7 +27,7 @@ stats_mod = importlib.import_module("custom_components.greenely_energy.statistic
 class TestInit(unittest.TestCase):
     """Tests for async_setup_entry and async_unload_entry."""
 
-    def test_setup_entry_creates_only_yesterday_usage_and_prices_sensors(self) -> None:
+    def test_setup_entry_creates_expected_sensors(self) -> None:
         hass = HomeAssistant()
         hass.config_entries = MagicMock()
 
@@ -86,7 +86,11 @@ class TestInit(unittest.TestCase):
             self.assertIs(prices_coord.config_entry, entry)
             self.assertEqual(
                 [type(e).__name__ for e in added_entities],
-                ["GreenelyYesterdayUsageSensor", "GreenelyPricesSensor"],
+                [
+                    "GreenelyYesterdayUsageSensor",
+                    "GreenelyPricesSensor",
+                    "GreenelyPriceLevelSensor",
+                ],
             )
 
             unloaded = asyncio.run(init_mod.async_unload_entry(hass, entry))

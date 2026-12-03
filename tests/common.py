@@ -286,6 +286,7 @@ def install_ha_stubs() -> None:
 
     class SensorDeviceClass:
         ENERGY = "energy"
+        ENUM = "enum"
 
     class SensorStateClass:
         MEASUREMENT = "measurement"
@@ -300,6 +301,7 @@ def install_ha_stubs() -> None:
         _attr_unique_id = None
         _attr_device_class = None
         _attr_native_unit_of_measurement = None
+        _attr_options = None
         _attr_state_class = None
         _attr_native_value = None
         _attr_device_info = None
@@ -331,6 +333,10 @@ def install_ha_stubs() -> None:
         @property
         def native_unit_of_measurement(self):
             return self._attr_native_unit_of_measurement
+
+        @property
+        def options(self):
+            return self._attr_options
 
         @property
         def unique_id(self):

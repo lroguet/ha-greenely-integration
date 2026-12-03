@@ -17,7 +17,7 @@ from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import GreenelyConfigEntry
 from .const import DOMAIN
-from .prices import GreenelyPricesCoordinator
+from .prices import PRICE_LEVEL_OPTIONS, GreenelyPricesCoordinator
 from .statistics import DEFAULT_CURRENCY, GreenelyStatisticsCoordinator
 
 
@@ -57,6 +57,12 @@ async def async_setup_entry(
                 runtime.prices_coordinator,
                 facility_id,
                 currency=currency,
+            )
+        )
+        sensors.append(
+            GreenelyPriceLevelSensor(
+                runtime.prices_coordinator,
+                facility_id,
             )
         )
 
@@ -145,4 +151,47 @@ class GreenelyPricesSensor(
         }
         if self.coordinator.data.current_month is not None:
             attrs["current_month"] = self.coordinator.data.current_month
+        return attrs
+
+
+class GreenelyPriceLevelSensor(
+    CoordinatorEntity[GreenelyPricesCoordinator], SensorEntity
+):
+    """Enum sensor classifying the current spot price relative to today's average."""
+
+    _attr_has_entity_name = True
+    _attr_translation_key = "price_level"
+    _attr_icon = "mdi:gauge"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = list(PRICE_LEVEL_OPTIONS)
+    _attr_state_class = None
+    _attr_native_unit_of_measurement = None
+
+    def __init__(
+        self,
+        coordinator: GreenelyPricesCoordinator,
+        facility_id: str,
+    ) -> None:
+        super().__init__(coordinator)
+        self._facility_id = str(facility_id)
+        self._attr_unique_id = f"{self._facility_id}_price_level"
+        self._attr_device_info = _greenely_device_info(self._facility_id)
+
+    @property
+    def native_value(self) -> str | None:
+        """Return the current relative price level enum state."""
+        if self.coordinator.data is None:
+            return None
+        return self.coordinator.data.price_level
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return reference baseline average and ratio used for classification."""
+        if self.coordinator.data is None:
+            return {}
+        attrs: dict[str, Any] = {}
+        if self.coordinator.data.reference_average is not None:
+            attrs["reference_average"] = self.coordinator.data.reference_average
+        if self.coordinator.data.price_ratio is not None:
+            attrs["price_ratio"] = self.coordinator.data.price_ratio
         return attrs

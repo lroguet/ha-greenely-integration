@@ -11,6 +11,7 @@ Custom component to import hourly electricity usage, cost, and spot prices from 
 - **Native Energy Dashboard support (Long-Term Statistics):** Imports finalized hourly kWh consumption and hourly electricity cost directly into Home Assistant's recorder as external statistics—no helpers or Spook required.
 - **Yesterday's Usage sensor (`sensor.greenely_energy_yesterday_usage`):** Lightweight `kWh` sensor computed from the hourly data (zero extra API calls).
 - **Spot Price sensor (`sensor.greenely_energy_prices`):** Live hourly electricity price (`SEK/kWh`) with today, tomorrow, and yesterday hourly schedules in attributes plus current month cost.
+- **Relative Price Level sensor (`sensor.greenely_energy_price_level`):** Enum sensor classifying the current hour (`very_cheap`, `cheap`, `normal`, `expensive`, `very_expensive`) relative to today's 24-hour average so automations don't rely on hardcoded price thresholds.
 - **UI setup & reauthentication:** Two-step credential and facility selection flow with automatic Home Assistant reauthentication prompts if your credentials expire.
 
 ## Installation
@@ -52,7 +53,7 @@ Open **Settings → Devices & Services → Greenely Energy → Configure**:
 | :--- | :--- | :---: | :--- |
 | **Energy Dashboard statistics** | boolean | `true` | Imports hourly kWh consumption and cost into Home Assistant Long-Term Statistics and creates `sensor.greenely_energy_yesterday_usage`. |
 | **Statistics backfill days** | number | `365` | Days of hourly history to backfill on first setup (subsequent refreshes only fetch new hours). |
-| **Price sensor** | boolean | `true` | Creates `sensor.greenely_energy_prices` with live hourly spot price and daily schedules. |
+| **Price sensor** | boolean | `true` | Creates `sensor.greenely_energy_prices` and `sensor.greenely_energy_price_level` with live hourly spot price, relative price level, and daily schedules. |
 
 <p>
 <img src="documentation/screenshots/greenely-options.png" alt="Greenely options dialog" width="480" /><br />
@@ -79,12 +80,14 @@ You can also visualize daily, weekly, or monthly bars on any regular dashboard u
 ## Spot prices
 `sensor.greenely_energy_prices` reports the **current hour's** electricity spot price as its state (so Home Assistant's default history graph only displays prices up to the current hour). The full hourly schedules are exposed in its attributes:
 
-- `current_day`: all hourly prices for today (`date`, `time`, `price`)
-- `next_day`: tomorrow's hourly prices once published by Greenely (typically after ~13:00–14:00)
-- `previous_day`: yesterday's hourly prices
+- `current_day`: all hourly prices for today (`date`, `time`, `price`, `level`)
+- `next_day`: tomorrow's hourly prices once published by Greenely (typically after ~13:00–14:00), including per-hour `level`
+- `previous_day`: yesterday's hourly prices, including per-hour `level`
 - `current_month`: accumulated cost so far this month
 
-To view yesterday's, today's, and upcoming tomorrow prices on a dashboard (or automate around cheap hours), see [documentation/dashboards.md](documentation/dashboards.md) for copy-paste examples using `apexcharts-card`, Home Assistant's built-in **Markdown** card, and template sensors.
+Alongside it, `sensor.greenely_energy_price_level` classifies the current hour into `very_cheap`, `cheap`, `normal`, `expensive`, or `very_expensive` against today's 24-hour average, exposing `reference_average` and `price_ratio` as attributes for threshold-free automations. Each day's hourly `level` in `current_day`, `next_day`, and `previous_day` is computed against that day's own 24-hour average.
+
+To view yesterday's, today's, and upcoming tomorrow prices on a dashboard (or automate around cheap hours), see [documentation/dashboards.md](documentation/dashboards.md) for copy-paste examples using `apexcharts-card`, Home Assistant's built-in **Markdown** card, template sensors, and price-level automations.
 
 ## Debug logging
 Add this to `configuration.yaml` to enable debug logging:

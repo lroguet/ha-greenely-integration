@@ -39,6 +39,16 @@
     },
     "entity": {
         "sensor": {
+            "price_level": {
+                "name": "Prisnivå",
+                "state": {
+                    "cheap": "Billigt",
+                    "expensive": "Dyrt",
+                    "normal": "Normalt",
+                    "very_cheap": "Mycket billigt",
+                    "very_expensive": "Mycket dyrt"
+                }
+            },
             "prices": {
                 "name": "Elpriser"
             },

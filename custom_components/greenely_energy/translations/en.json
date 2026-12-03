@@ -39,6 +39,16 @@
     },
     "entity": {
         "sensor": {
+            "price_level": {
+                "name": "Price level",
+                "state": {
+                    "cheap": "Cheap",
+                    "expensive": "Expensive",
+                    "normal": "Normal",
+                    "very_cheap": "Very cheap",
+                    "very_expensive": "Very expensive"
+                }
+            },
             "prices": {
                 "name": "Prices"
             },

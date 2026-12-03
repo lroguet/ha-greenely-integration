@@ -5,7 +5,11 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.0.3] - Unreleased
+## [1.1.0] - Unreleased
+
+### Added
+- Relative price level enum sensor (`sensor.greenely_energy_price_level`) classifying the current hour's spot price as `very_cheap`, `cheap`, `normal`, `expensive`, or `very_expensive` relative to today's 24-hour average, with `reference_average` and `price_ratio` attributes and English/Swedish state translations ([#1](https://github.com/lroguet/ha-greenely-integration/issues/1)).
+- Per-hour `level` classification added to every entry in `current_day`, `next_day`, and `previous_day` attributes on `sensor.greenely_energy_prices` (computed against each day's own 24-hour average).
 
 ### Changed
 - Refined Home Assistant Marketplace integration categories in `manifest.json` to `energy.meters_monitoring` and `energy.energy_prices`.

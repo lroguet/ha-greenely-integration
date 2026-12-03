@@ -68,6 +68,44 @@ class TestSensors(unittest.TestCase):
             },
         )
 
+    def test_price_level_sensor_enum_and_attributes(self) -> None:
+        coord = MagicMock()
+        coord.data = None
+        sensor = sensor_mod.GreenelyPriceLevelSensor(coord, "123")
+        self.assertTrue(sensor.has_entity_name)
+        self.assertEqual(sensor.translation_key, "price_level")
+        self.assertEqual(sensor.unique_id, "123_price_level")
+        self.assertEqual(sensor.device_class, "enum")
+        self.assertEqual(
+            sensor.options,
+            ["very_cheap", "cheap", "normal", "expensive", "very_expensive"],
+        )
+        self.assertIsNone(sensor.state_class)
+        self.assertIsNone(sensor.native_unit_of_measurement)
+        self.assertIsNone(sensor.native_value)
+        self.assertEqual(sensor.extra_state_attributes, {})
+
+        coord.data = prices_mod.GreenelyPricesData(
+            current_price=0.9,
+            price_level="cheap",
+            reference_average=1.2,
+            price_ratio=0.75,
+        )
+        self.assertEqual(sensor.native_value, "cheap")
+        self.assertEqual(
+            sensor.extra_state_attributes,
+            {"reference_average": 1.2, "price_ratio": 0.75},
+        )
+
+        coord.data = prices_mod.GreenelyPricesData(
+            current_price=0.1,
+            price_level="very_expensive",
+            reference_average=-0.2,
+            price_ratio=None,
+        )
+        self.assertEqual(sensor.native_value, "very_expensive")
+        self.assertEqual(sensor.extra_state_attributes, {"reference_average": -0.2})
+
 
 if __name__ == "__main__":
     unittest.main()

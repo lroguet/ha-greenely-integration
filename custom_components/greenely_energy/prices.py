@@ -19,6 +19,25 @@ _LOGGER = logging.getLogger(__name__)
 
 PRICES_UPDATE_INTERVAL = timedelta(minutes=10)
 
+PRICE_LEVEL_VERY_CHEAP = "very_cheap"
+PRICE_LEVEL_CHEAP = "cheap"
+PRICE_LEVEL_NORMAL = "normal"
+PRICE_LEVEL_EXPENSIVE = "expensive"
+PRICE_LEVEL_VERY_EXPENSIVE = "very_expensive"
+
+PRICE_LEVEL_OPTIONS: tuple[str, ...] = (
+    PRICE_LEVEL_VERY_CHEAP,
+    PRICE_LEVEL_CHEAP,
+    PRICE_LEVEL_NORMAL,
+    PRICE_LEVEL_EXPENSIVE,
+    PRICE_LEVEL_VERY_EXPENSIVE,
+)
+
+PRICE_LEVEL_VERY_CHEAP_MAX_RATIO = 0.60
+PRICE_LEVEL_CHEAP_MAX_RATIO = 0.90
+PRICE_LEVEL_EXPENSIVE_MIN_RATIO = 1.15
+PRICE_LEVEL_VERY_EXPENSIVE_MIN_RATIO = 1.40
+
 
 @dataclass
 class GreenelyPricesData:
@@ -29,11 +48,53 @@ class GreenelyPricesData:
     next_day: list[dict[str, Any]] = field(default_factory=list)
     previous_day: list[dict[str, Any]] = field(default_factory=list)
     current_month: int | None = None
+    price_level: str | None = None
+    reference_average: float | None = None
+    price_ratio: float | None = None
 
 
 def format_price(price: float) -> float:
     """Convert Greenely's spot price unit to currency/kWh rounded to 4 decimals."""
     return round(((price / 1000) / 100), 4)
+
+
+def calculate_average_price(entries: list[dict[str, Any]]) -> float | None:
+    """Return the rounded 4-decimal arithmetic mean price for a list of hourly points."""
+    if not entries:
+        return None
+    return round(sum(entry["price"] for entry in entries) / len(entries), 4)
+
+
+def classify_price_level(
+    price: float | None,
+    reference_average: float | None,
+) -> str | None:
+    """Classify a spot price relative to a reference daily average."""
+    if price is None or reference_average is None:
+        return None
+    if price <= 0:
+        return PRICE_LEVEL_VERY_CHEAP
+    if reference_average <= 0:
+        return PRICE_LEVEL_VERY_EXPENSIVE
+
+    ratio = price / reference_average
+    if ratio <= PRICE_LEVEL_VERY_CHEAP_MAX_RATIO:
+        return PRICE_LEVEL_VERY_CHEAP
+    if ratio <= PRICE_LEVEL_CHEAP_MAX_RATIO:
+        return PRICE_LEVEL_CHEAP
+    if ratio < PRICE_LEVEL_EXPENSIVE_MIN_RATIO:
+        return PRICE_LEVEL_NORMAL
+    if ratio < PRICE_LEVEL_VERY_EXPENSIVE_MIN_RATIO:
+        return PRICE_LEVEL_EXPENSIVE
+    return PRICE_LEVEL_VERY_EXPENSIVE
+
+
+def _annotate_day_levels(entries: list[dict[str, Any]]) -> float | None:
+    """Attach relative price level labels to each hourly entry in a day schedule."""
+    day_avg = calculate_average_price(entries)
+    for entry in entries:
+        entry["level"] = classify_price_level(entry["price"], day_avg)
+    return day_avg
 
 
 def calculate_monthly_cost(monthly_data: dict[str, Any] | None) -> int | None:
@@ -105,6 +166,10 @@ def parse_spot_prices(
     tomorrows_data.sort(key=lambda entry: entry["time"])
     yesterdays_data.sort(key=lambda entry: entry["time"])
 
+    _annotate_day_levels(todays_data)
+    _annotate_day_levels(tomorrows_data)
+    _annotate_day_levels(yesterdays_data)
+
     return current_price, todays_data, tomorrows_data, yesterdays_data
 
 
@@ -152,6 +217,17 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
         current_price, todays_data, tomorrows_data, yesterdays_data = parse_spot_prices(
             spot_price_data, now_local
         )
+        reference_average = calculate_average_price(todays_data)
+        price_level = classify_price_level(current_price, reference_average)
+        price_ratio = (
+            round(current_price / reference_average, 4)
+            if (
+                current_price is not None
+                and reference_average is not None
+                and reference_average > 0
+            )
+            else None
+        )
 
         monthly_data = await self.hass.async_add_executor_job(
             self._api.get_monthly_cost, today_local
@@ -170,4 +246,7 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
             next_day=tomorrows_data,
             previous_day=yesterdays_data,
             current_month=current_month,
+            price_level=price_level,
+            reference_average=reference_average,
+            price_ratio=price_ratio,
         )

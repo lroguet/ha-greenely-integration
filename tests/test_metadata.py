@@ -43,6 +43,11 @@ class TestIntegrationMetadata(unittest.TestCase):
             return None
 
         self.assertEqual(key_tree(en), key_tree(sv))
+        self.assertIn("price_level", en["entity"]["sensor"])
+        self.assertEqual(
+            set(en["entity"]["sensor"]["price_level"]["state"].keys()),
+            {"very_cheap", "cheap", "normal", "expensive", "very_expensive"},
+        )
         self.assertIn("prices", en["entity"]["sensor"])
         self.assertIn("yesterday_usage", en["entity"]["sensor"])
 
