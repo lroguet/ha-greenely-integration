@@ -16,6 +16,9 @@
                 "data": {
                     "facility_id": "Facility"
                 },
+                "data_description": {
+                    "facility_id": "The electricity facility from your Greenely account to import data for."
+                },
                 "description": "Choose which Greenely facility to configure.",
                 "title": "Select Facility"
             },
@@ -24,6 +27,10 @@
                     "email": "Email",
                     "password": "Password"
                 },
+                "data_description": {
+                    "email": "The email address for your Greenely account.",
+                    "password": "The updated password for your Greenely account."
+                },
                 "description": "Your Greenely credentials are no longer valid. Sign in again to continue importing electricity data.",
                 "title": "Reauthenticate Greenely Energy"
             },
@@ -31,6 +38,10 @@
                 "data": {
                     "email": "Email",
                     "password": "Password"
+                },
+                "data_description": {
+                    "email": "The email address registered to your Greenely account.",
+                    "password": "The password for your Greenely account."
                 },
                 "description": "Sign in with your Greenely account.",
                 "title": "Greenely Energy"
@@ -64,6 +75,11 @@
                     "energy_statistics": "Energy Dashboard statistics",
                     "prices": "Price sensor",
                     "statistics_backfill_days": "Statistics backfill days"
+                },
+                "data_description": {
+                    "energy_statistics": "Import hourly consumption and cost into Home Assistant Long-Term Statistics and enable the yesterday usage sensor.",
+                    "prices": "Create hourly spot price and relative price level sensors.",
+                    "statistics_backfill_days": "Number of days of hourly history to import on first setup (1–3650)."
                 },
                 "title": "Greenely Energy Options"
             }

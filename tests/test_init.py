@@ -19,9 +19,9 @@ from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 
 api_mod = importlib.import_module("custom_components.greenely_energy.api")
+coord_mod = importlib.import_module("custom_components.greenely_energy.coordinator")
 init_mod = importlib.import_module("custom_components.greenely_energy")
 sensor_mod = importlib.import_module("custom_components.greenely_energy.sensor")
-stats_mod = importlib.import_module("custom_components.greenely_energy.statistics")
 
 
 class TestInit(unittest.TestCase):
@@ -71,16 +71,16 @@ class TestInit(unittest.TestCase):
 
         with (
             patch.object(init_mod, "GreenelyApi", return_value=fake_api),
-            patch.object(stats_mod, "get_last_statistics", return_value={}),
-            patch.object(stats_mod, "statistics_during_period", return_value={}),
-            patch.object(stats_mod, "async_add_external_statistics"),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "statistics_during_period", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics"),
         ):
             ok = asyncio.run(init_mod.async_setup_entry(hass, entry))
             self.assertTrue(ok)
             coord = entry.runtime_data.statistics_coordinator
             prices_coord = entry.runtime_data.prices_coordinator
-            self.assertIsNotNone(coord)
-            self.assertIsNotNone(prices_coord)
+            self.assertIsInstance(coord, coord_mod.GreenelyStatisticsCoordinator)
+            self.assertIsInstance(prices_coord, coord_mod.GreenelyPricesCoordinator)
             self.assertEqual(len(coord._listeners), 1)
             self.assertEqual(len(hass._time_change_listeners), 1)
             self.assertIs(coord.config_entry, entry)

@@ -92,6 +92,17 @@ def install_ha_stubs() -> None:
     core_mod.callback = lambda fn: fn  # type: ignore[attr-defined]
     sys.modules["homeassistant.core"] = core_mod
 
+    # homeassistant.data_entry_flow
+    def_mod = types.ModuleType("homeassistant.data_entry_flow")
+
+    class AbortFlow(Exception):
+        def __init__(self, reason: str) -> None:
+            super().__init__(reason)
+            self.reason = reason
+
+    def_mod.AbortFlow = AbortFlow  # type: ignore[attr-defined]
+    sys.modules["homeassistant.data_entry_flow"] = def_mod
+
     # homeassistant.config_entries
     ce_mod = types.ModuleType("homeassistant.config_entries")
 
@@ -108,11 +119,17 @@ def install_ha_stubs() -> None:
             self.hass = None
             self.unique_id = None
             self._reauth_entry = None
+            self._configured_unique_ids: set[str] = set()
 
         async def async_set_unique_id(self, unique_id):
             self.unique_id = unique_id
 
         def _abort_if_unique_id_configured(self):
+            if (
+                self.unique_id is not None
+                and self.unique_id in self._configured_unique_ids
+            ):
+                raise AbortFlow("already_configured")
             return None
 
         def _get_reauth_entry(self):
@@ -400,6 +417,71 @@ def install_ha_stubs() -> None:
 
     event_mod.async_track_time_change = async_track_time_change  # type: ignore[attr-defined]
     sys.modules["homeassistant.helpers.event"] = event_mod
+
+    # homeassistant.helpers.selector
+    sel_mod = types.ModuleType("homeassistant.helpers.selector")
+
+    class TextSelectorType:
+        EMAIL = "email"
+        PASSWORD = "password"
+        TEXT = "text"
+
+    class TextSelectorConfig:
+        def __init__(self, *, type=TextSelectorType.TEXT, autocomplete=None):
+            self.type = type
+            self.autocomplete = autocomplete
+
+    class TextSelector:
+        def __init__(self, config=None):
+            self.config = config or TextSelectorConfig()
+
+    class SelectSelectorMode:
+        DROPDOWN = "dropdown"
+        LIST = "list"
+
+    def SelectOptionDict(*, value: str, label: str) -> dict[str, str]:
+        return {"value": value, "label": label}
+
+    class SelectSelectorConfig:
+        def __init__(self, *, options, mode=SelectSelectorMode.DROPDOWN):
+            self.options = list(options)
+            self.mode = mode
+
+    class SelectSelector:
+        def __init__(self, config):
+            self.config = config
+
+    class NumberSelectorMode:
+        BOX = "box"
+        SLIDER = "slider"
+
+    class NumberSelectorConfig:
+        def __init__(self, *, min=None, max=None, step=None, mode=None):
+            self.min = min
+            self.max = max
+            self.step = step
+            self.mode = mode
+
+    class NumberSelector:
+        def __init__(self, config):
+            self.config = config
+
+    class BooleanSelector:
+        def __init__(self, config=None):
+            self.config = config
+
+    sel_mod.TextSelectorType = TextSelectorType  # type: ignore[attr-defined]
+    sel_mod.TextSelectorConfig = TextSelectorConfig  # type: ignore[attr-defined]
+    sel_mod.TextSelector = TextSelector  # type: ignore[attr-defined]
+    sel_mod.SelectSelectorMode = SelectSelectorMode  # type: ignore[attr-defined]
+    sel_mod.SelectOptionDict = SelectOptionDict  # type: ignore[attr-defined]
+    sel_mod.SelectSelectorConfig = SelectSelectorConfig  # type: ignore[attr-defined]
+    sel_mod.SelectSelector = SelectSelector  # type: ignore[attr-defined]
+    sel_mod.NumberSelectorMode = NumberSelectorMode  # type: ignore[attr-defined]
+    sel_mod.NumberSelectorConfig = NumberSelectorConfig  # type: ignore[attr-defined]
+    sel_mod.NumberSelector = NumberSelector  # type: ignore[attr-defined]
+    sel_mod.BooleanSelector = BooleanSelector  # type: ignore[attr-defined]
+    sys.modules["homeassistant.helpers.selector"] = sel_mod
 
     if "voluptuous" not in sys.modules:
         vol_mod = types.ModuleType("voluptuous")

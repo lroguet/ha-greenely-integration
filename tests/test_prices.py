@@ -21,6 +21,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 api_mod = importlib.import_module("custom_components.greenely_energy.api")
+coord_mod = importlib.import_module("custom_components.greenely_energy.coordinator")
 prices_mod = importlib.import_module("custom_components.greenely_energy.prices")
 
 
@@ -98,10 +99,10 @@ class TestPricesCoordinator(unittest.TestCase):
             "1": {"cost": 5500000},
             "2": {"cost": None},
         }
-        coord = prices_mod.GreenelyPricesCoordinator(hass, api, "123")
+        coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
         fixed_now = datetime(2026, 11, 29, 10, 15, tzinfo=STOCKHOLM)
 
-        with patch.object(prices_mod.dt_util, "now", return_value=fixed_now):
+        with patch.object(coord_mod.dt_util, "now", return_value=fixed_now):
             data = asyncio.run(coord.async_refresh())
 
         api.get_spot_price.assert_called_once_with(date(2026, 11, 29))
@@ -119,7 +120,7 @@ class TestPricesCoordinator(unittest.TestCase):
         api.get_monthly_cost.reset_mock()
         api.get_monthly_cost.return_value = None
         later_morning = fixed_now + timedelta(hours=1)
-        with patch.object(prices_mod.dt_util, "now", return_value=later_morning):
+        with patch.object(coord_mod.dt_util, "now", return_value=later_morning):
             data2 = asyncio.run(coord.async_refresh())
         api.get_spot_price.assert_not_called()
         api.get_monthly_cost.assert_called_once_with(date(2026, 11, 29))
@@ -127,10 +128,10 @@ class TestPricesCoordinator(unittest.TestCase):
         self.assertEqual(data2.current_price, 1.5)
 
         # Spot price endpoint fails on a fresh coordinator with no cache -> UpdateFailed
-        fresh_coord = prices_mod.GreenelyPricesCoordinator(hass, api, "123")
+        fresh_coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
         api.get_spot_price.return_value = None
         with (
-            patch.object(prices_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
             self.assertRaises(UpdateFailed),
         ):
             asyncio.run(fresh_coord._async_update_data())
@@ -198,7 +199,7 @@ class TestPricesCoordinator(unittest.TestCase):
             }
         }
         api.get_monthly_cost.return_value = {"0": {"cost": 5000000}}
-        coord = prices_mod.GreenelyPricesCoordinator(hass, api, "123")
+        coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
 
         listener_calls: list[int] = []
         coord.async_add_listener(lambda: listener_calls.append(1))
@@ -211,7 +212,7 @@ class TestPricesCoordinator(unittest.TestCase):
 
         # Initial fetch at 10:15
         with patch.object(
-            prices_mod.dt_util,
+            coord_mod.dt_util,
             "now",
             return_value=datetime(2026, 11, 29, 10, 15, tzinfo=STOCKHOLM),
         ):
@@ -222,7 +223,7 @@ class TestPricesCoordinator(unittest.TestCase):
 
         # At 11:00:01 -> local rollover updates price/level with 0 API calls
         with patch.object(
-            prices_mod.dt_util,
+            coord_mod.dt_util,
             "now",
             return_value=datetime(2026, 11, 29, 11, 0, 1, tzinfo=STOCKHOLM),
         ):
@@ -236,7 +237,7 @@ class TestPricesCoordinator(unittest.TestCase):
 
         # At midnight 00:00:01 -> rotates next_day -> current_day -> previous_day
         with patch.object(
-            prices_mod.dt_util,
+            coord_mod.dt_util,
             "now",
             return_value=datetime(2026, 11, 30, 0, 0, 1, tzinfo=STOCKHOLM),
         ):
@@ -267,11 +268,11 @@ class TestPricesCoordinator(unittest.TestCase):
         )
         api.get_spot_price.return_value = {"data": today_payload}
         api.get_monthly_cost.return_value = {"0": {"cost": 10000000}}
-        coord = prices_mod.GreenelyPricesCoordinator(hass, api, "123")
+        coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
 
         # 13:05 initial fetch: calls both spot_price and monthly_cost; next_day missing -> 15m
         with patch.object(
-            prices_mod.dt_util,
+            coord_mod.dt_util,
             "now",
             return_value=datetime(2026, 11, 29, 13, 5, tzinfo=STOCKHOLM),
         ):
@@ -283,7 +284,7 @@ class TestPricesCoordinator(unittest.TestCase):
         # 13:20 retry (15m later): polls spot_price (now returns full next_day), SKIPS monthly_cost!
         api.get_spot_price.return_value = {"data": {**today_payload, **tomorrow_payload}}
         with patch.object(
-            prices_mod.dt_util,
+            coord_mod.dt_util,
             "now",
             return_value=datetime(2026, 11, 29, 13, 20, tzinfo=STOCKHOLM),
         ):
@@ -295,7 +296,7 @@ class TestPricesCoordinator(unittest.TestCase):
 
         # 14:20 (1h later, full next_day already cached): SKIPS spot_price, refreshes monthly_cost!
         with patch.object(
-            prices_mod.dt_util,
+            coord_mod.dt_util,
             "now",
             return_value=datetime(2026, 11, 29, 14, 20, tzinfo=STOCKHOLM),
         ):
@@ -307,7 +308,7 @@ class TestPricesCoordinator(unittest.TestCase):
         api.get_spot_price.side_effect = api_mod.GreenelyAuthError("invalid creds")
         with (
             patch.object(
-                prices_mod.dt_util,
+                coord_mod.dt_util,
                 "now",
                 return_value=datetime(2026, 11, 30, 0, 5, tzinfo=STOCKHOLM),
             ),
@@ -326,10 +327,10 @@ class TestPricesCoordinator(unittest.TestCase):
             )
         }
         api.get_monthly_cost.return_value = {"0": {"cost": 5000000}}
-        coord = prices_mod.GreenelyPricesCoordinator(hass, api, "123")
+        coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
 
         with patch.object(
-            prices_mod.dt_util,
+            coord_mod.dt_util,
             "now",
             return_value=datetime(2026, 11, 29, 10, 15, tzinfo=STOCKHOLM),
         ):
@@ -338,7 +339,7 @@ class TestPricesCoordinator(unittest.TestCase):
         # Day-ahead check at 13:05 returns None -> keeps cached today and retries in 15m
         api.get_spot_price.return_value = None
         with patch.object(
-            prices_mod.dt_util,
+            coord_mod.dt_util,
             "now",
             return_value=datetime(2026, 11, 29, 13, 5, tzinfo=STOCKHOLM),
         ):
@@ -350,7 +351,7 @@ class TestPricesCoordinator(unittest.TestCase):
         # ConnectionError on 13:20 retry -> also keeps cached today and keeps 15m interval
         api.get_spot_price.side_effect = api_mod.GreenelyConnectionError("503")
         with patch.object(
-            prices_mod.dt_util,
+            coord_mod.dt_util,
             "now",
             return_value=datetime(2026, 11, 29, 13, 20, tzinfo=STOCKHOLM),
         ):
@@ -370,11 +371,11 @@ class TestPricesCoordinator(unittest.TestCase):
         )
         api.get_spot_price.return_value = {"data": {**today_payload, **partial_tomorrow}}
         api.get_monthly_cost.return_value = {"0": {"cost": 5000000}}
-        coord = prices_mod.GreenelyPricesCoordinator(hass, api, "123")
+        coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
 
         # 13:05 gets partial (6h) tomorrow -> keeps 15m retry interval!
         with patch.object(
-            prices_mod.dt_util,
+            coord_mod.dt_util,
             "now",
             return_value=datetime(2026, 11, 29, 13, 5, tzinfo=STOCKHOLM),
         ):
@@ -387,7 +388,7 @@ class TestPricesCoordinator(unittest.TestCase):
             "data": {**today_payload, **full_tomorrow_dst}
         }
         with patch.object(
-            prices_mod.dt_util,
+            coord_mod.dt_util,
             "now",
             return_value=datetime(2026, 11, 29, 13, 20, tzinfo=STOCKHOLM),
         ):
@@ -397,7 +398,7 @@ class TestPricesCoordinator(unittest.TestCase):
         self.assertEqual(api.get_spot_price.call_count, 2)
 
         with patch.object(
-            prices_mod.dt_util,
+            coord_mod.dt_util,
             "now",
             return_value=datetime(2026, 11, 29, 14, 20, tzinfo=STOCKHOLM),
         ):
@@ -462,14 +463,14 @@ class TestPricesCoordinator(unittest.TestCase):
         hass = HomeAssistant()
         api = MagicMock()
         api.get_monthly_cost.return_value = {}
-        coord = prices_mod.GreenelyPricesCoordinator(hass, api, "123")
+        coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
         fixed_now = datetime(2026, 11, 29, 10, 15, tzinfo=STOCKHOLM)
 
         # Missing current hour -> current_price is None, reference_average populated, price_level & ratio None
         api.get_spot_price.return_value = {
             "data": {"0": {"localtime": "2026-11-29 09:00", "price": 100000}}
         }
-        with patch.object(prices_mod.dt_util, "now", return_value=fixed_now):
+        with patch.object(coord_mod.dt_util, "now", return_value=fixed_now):
             data = asyncio.run(coord.async_refresh())
         self.assertIsNone(data.current_price)
         self.assertEqual(data.reference_average, 1.0)
@@ -477,14 +478,14 @@ class TestPricesCoordinator(unittest.TestCase):
         self.assertIsNone(data.price_ratio)
 
         # Non-positive reference average with positive current hour -> very_expensive, price_ratio None
-        coord2 = prices_mod.GreenelyPricesCoordinator(hass, api, "123")
+        coord2 = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
         api.get_spot_price.return_value = {
             "data": {
                 "0": {"localtime": "2026-11-29 09:00", "price": -50000},  # -0.5
                 "1": {"localtime": "2026-11-29 10:00", "price": 10000},   # 0.1
             }
         }
-        with patch.object(prices_mod.dt_util, "now", return_value=fixed_now):
+        with patch.object(coord_mod.dt_util, "now", return_value=fixed_now):
             data = asyncio.run(coord2.async_refresh())
         self.assertEqual(data.current_price, 0.1)
         self.assertEqual(data.reference_average, -0.2)

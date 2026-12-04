@@ -20,6 +20,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed
 from homeassistant.helpers.update_coordinator import UpdateFailed
 
 api_mod = importlib.import_module("custom_components.greenely_energy.api")
+coord_mod = importlib.import_module("custom_components.greenely_energy.coordinator")
 stats_mod = importlib.import_module("custom_components.greenely_energy.statistics")
 
 
@@ -191,7 +192,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
         api.get_hourly_usage.side_effect = fake_get_hourly_usage
         api.get_hourly_cost.return_value = {}
 
-        coord = stats_mod.GreenelyStatisticsCoordinator(
+        coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass,
             api=api,
             facility_id="999",
@@ -202,9 +203,9 @@ class TestStatisticsCoordinator(unittest.TestCase):
         add_mock = MagicMock()
 
         with (
-            patch.object(stats_mod.dt_util, "now", return_value=fixed_now),
-            patch.object(stats_mod, "get_last_statistics", return_value={}),
-            patch.object(stats_mod, "async_add_external_statistics", add_mock),
+            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics", add_mock),
         ):
             data = asyncio.run(coord.async_refresh())
 
@@ -233,7 +234,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
         add_mock.reset_mock()
         last_ts = rows[-1]["start"].timestamp()
 
-        fresh_coord = stats_mod.GreenelyStatisticsCoordinator(
+        fresh_coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass,
             api=api,
             facility_id="999",
@@ -246,9 +247,9 @@ class TestStatisticsCoordinator(unittest.TestCase):
         )
 
         with (
-            patch.object(stats_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
             patch.object(
-                stats_mod,
+                coord_mod,
                 "get_last_statistics",
                 return_value={
                     "greenely_energy:999_electricity_consumption": [
@@ -256,8 +257,8 @@ class TestStatisticsCoordinator(unittest.TestCase):
                     ]
                 },
             ),
-            patch.object(stats_mod, "statistics_during_period", period_mock),
-            patch.object(stats_mod, "async_add_external_statistics", add_mock),
+            patch.object(coord_mod, "statistics_during_period", period_mock),
+            patch.object(coord_mod, "async_add_external_statistics", add_mock),
         ):
             restarted_data = asyncio.run(fresh_coord.async_refresh())
 
@@ -276,7 +277,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
             None,
         ]
 
-        coord = stats_mod.GreenelyStatisticsCoordinator(
+        coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass,
             api=api,
             facility_id="999",
@@ -287,9 +288,9 @@ class TestStatisticsCoordinator(unittest.TestCase):
         add_mock = MagicMock()
 
         with (
-            patch.object(stats_mod.dt_util, "now", return_value=fixed_now),
-            patch.object(stats_mod, "get_last_statistics", return_value={}),
-            patch.object(stats_mod, "async_add_external_statistics", add_mock),
+            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics", add_mock),
         ):
             with self.assertRaises(UpdateFailed):
                 asyncio.run(coord._async_update_data())
@@ -307,7 +308,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
             "0": {"localtime": "2026-11-27 12:00", "cost": 225000}
         }
 
-        coord = stats_mod.GreenelyStatisticsCoordinator(
+        coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass,
             api=api,
             facility_id="42",
@@ -318,9 +319,9 @@ class TestStatisticsCoordinator(unittest.TestCase):
         add_mock = MagicMock()
 
         with (
-            patch.object(stats_mod.dt_util, "now", return_value=fixed_now),
-            patch.object(stats_mod, "get_last_statistics", return_value={}),
-            patch.object(stats_mod, "async_add_external_statistics", add_mock),
+            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics", add_mock),
         ):
             asyncio.run(coord._async_update_data())
 
@@ -345,7 +346,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
         }
         api.get_hourly_cost.return_value = None
 
-        coord = stats_mod.GreenelyStatisticsCoordinator(
+        coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass,
             api=api,
             facility_id="42",
@@ -356,9 +357,9 @@ class TestStatisticsCoordinator(unittest.TestCase):
         add_mock = MagicMock()
 
         with (
-            patch.object(stats_mod.dt_util, "now", return_value=fixed_now),
-            patch.object(stats_mod, "get_last_statistics", return_value={}),
-            patch.object(stats_mod, "async_add_external_statistics", add_mock),
+            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics", add_mock),
         ):
             asyncio.run(coord._async_update_data())
 
@@ -372,7 +373,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
         hass = HomeAssistant()
         api = MagicMock()
         api.ensure_auth.side_effect = api_mod.GreenelyAuthError("rejected")
-        coord = stats_mod.GreenelyStatisticsCoordinator(
+        coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass,
             api=api,
             facility_id="42",
@@ -386,7 +387,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
         api.get_hourly_usage.return_value = {}
         api.get_hourly_cost.side_effect = api_mod.GreenelyAuthError("rejected")
         with (
-            patch.object(stats_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
             self.assertRaises(ConfigEntryAuthFailed),
         ):
             asyncio.run(coord._async_update_data())
@@ -395,7 +396,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
         hass = HomeAssistant()
         api = MagicMock()
         api.ensure_auth.side_effect = api_mod.GreenelyConnectionError("timeout")
-        coord = stats_mod.GreenelyStatisticsCoordinator(
+        coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass,
             api=api,
             facility_id="42",

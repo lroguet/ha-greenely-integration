@@ -16,6 +16,9 @@
                 "data": {
                     "facility_id": "Anläggning"
                 },
+                "data_description": {
+                    "facility_id": "Elanläggningen från ditt Greenely-konto att importera data för."
+                },
                 "description": "Välj vilken Greenely-anläggning du vill konfigurera.",
                 "title": "Välj anläggning"
             },
@@ -24,6 +27,10 @@
                     "email": "E-post",
                     "password": "Lösenord"
                 },
+                "data_description": {
+                    "email": "E-postadressen för ditt Greenely-konto.",
+                    "password": "Det uppdaterade lösenordet för ditt Greenely-konto."
+                },
                 "description": "Dina inloggningsuppgifter för Greenely är inte längre giltiga. Logga in igen för att fortsätta importera eldata.",
                 "title": "Återautentisera Greenely Energy"
             },
@@ -31,6 +38,10 @@
                 "data": {
                     "email": "E-post",
                     "password": "Lösenord"
+                },
+                "data_description": {
+                    "email": "E-postadressen som är kopplad till ditt Greenely-konto.",
+                    "password": "Lösenordet för ditt Greenely-konto."
                 },
                 "description": "Logga in med ditt Greenely-konto.",
                 "title": "Greenely Energy"
@@ -64,6 +75,11 @@
                     "energy_statistics": "Statistik för energidashboard",
                     "prices": "Prissensor",
                     "statistics_backfill_days": "Historikdagar för statistik"
+                },
+                "data_description": {
+                    "energy_statistics": "Importera timförbrukning och kostnad till Home Assistants långtidsstatistik och aktivera sensorn för gårdagens förbrukning.",
+                    "prices": "Skapa sensorer för timvisa elpriser och relativ prisnivå.",
+                    "statistics_backfill_days": "Antal dagar av timhistorik att importera vid första installationen (1–3650)."
                 },
                 "title": "Greenely Energy-inställningar"
             }

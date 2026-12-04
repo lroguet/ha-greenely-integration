@@ -28,6 +28,10 @@ Two-step credential and facility selection flow with automatic Home Assistant re
 
 Tested on **Home Assistant 2026.11.3+**.
 
+### Prerequisites
+- An active **Greenely** account (the email and password used to sign in to the Greenely mobile app) with at least one registered electricity facility.
+- Home Assistant **2026.11.3+** with the `recorder` integration enabled (enabled by default).
+
 ### Home Assistant Marketplace (recommended)
 1. Open **Settings → Marketplace** in Home Assistant.
 2. In the top-right corner, select **Add from link**.
@@ -70,6 +74,9 @@ Open **Settings → Devices & Services → Greenely Energy → Configure**:
 <em>Integration options for Energy Dashboard statistics, backfill window, and the price sensor.</em>
 </p>
 
+### Reauthentication
+If your Greenely credentials expire or your password changes, Home Assistant displays a **Reconfigure** / **Reauthenticate** prompt on the **Greenely Energy** card under **Settings → Devices & Services**. Sign in again with the Greenely account that owns the configured facility—your existing entities, entity IDs, and imported Energy Dashboard statistics are preserved.
+
 ## Energy Dashboard
 When **Energy Dashboard statistics** is enabled (default), hourly consumption and cost are automatically imported as external statistics:
 
@@ -98,6 +105,16 @@ You can also visualize daily, weekly, or monthly bars on any regular dashboard u
 Alongside it, `sensor.greenely_energy_price_level` classifies the current hour into `very_cheap`, `cheap`, `normal`, `expensive`, or `very_expensive` against today's 24-hour average, exposing `reference_average` and `price_ratio` as attributes for threshold-free automations. Each day's hourly `level` in `current_day`, `next_day`, and `previous_day` is computed against that day's own 24-hour average.
 
 To view yesterday's, today's, and upcoming tomorrow prices on a dashboard (or automate around cheap hours), see [documentation/dashboards.md](documentation/dashboards.md) for copy-paste examples using `apexcharts-card`, Home Assistant's built-in **Markdown** card, template sensors, and price-level automations.
+
+## Removal
+To remove **Greenely Energy** from Home Assistant:
+
+1. Open **Settings → Devices & Services**, select **Greenely Energy**, click the three-dot menu (`⋮`) next to the configured facility entry, and choose **Delete** (repeat if you added multiple facilities).
+2. To uninstall the custom component files:
+   - **Home Assistant Marketplace**: open **Settings → Marketplace**, select **Greenely Energy**, and click **Uninstall**, then restart Home Assistant if prompted.
+   - **Manual**: delete `<config dir>/custom_components/greenely_energy` and restart Home Assistant.
+
+No account-side cleanup or token revocation is required in Greenely. Imported Long-Term Statistics (`greenely_energy:<facility_id>_electricity_consumption` and `greenely_energy:<facility_id>_electricity_cost`) remain in Home Assistant's recorder so your Energy Dashboard history is preserved; if you also want to erase them, remove them under **Developer Tools → Statistics**.
 
 ## Debug logging
 Add this to `configuration.yaml` to enable debug logging:

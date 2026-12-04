@@ -43,6 +43,20 @@ class TestIntegrationMetadata(unittest.TestCase):
             return None
 
         self.assertEqual(key_tree(en), key_tree(sv))
+        for section, steps in (
+            ("config", ("user", "facility", "reauth_confirm")),
+            ("options", ("init",)),
+        ):
+            for step_id in steps:
+                step = en[section]["step"][step_id]
+                self.assertIn("data_description", step)
+                self.assertEqual(
+                    set(step["data_description"].keys()),
+                    set(step["data"].keys()),
+                )
+                for desc in step["data_description"].values():
+                    self.assertIsInstance(desc, str)
+                    self.assertTrue(desc.strip())
         self.assertIn("price_level", en["entity"]["sensor"])
         self.assertEqual(
             set(en["entity"]["sensor"]["price_level"]["state"].keys()),

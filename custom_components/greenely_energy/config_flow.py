@@ -17,6 +17,19 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.selector import (
+    BooleanSelector,
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
+    SelectOptionDict,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
+    TextSelector,
+    TextSelectorConfig,
+    TextSelectorType,
+)
 
 from .api import GreenelyApi, GreenelyAuthError, GreenelyConnectionError
 from .const import (
@@ -32,8 +45,14 @@ _LOGGER = logging.getLogger(__name__)
 
 STEP_USER_DATA_SCHEMA = vol.Schema(
     {
-        vol.Required(CONF_EMAIL): str,
-        vol.Required(CONF_PASSWORD): str,
+        vol.Required(CONF_EMAIL): TextSelector(
+            TextSelectorConfig(type=TextSelectorType.EMAIL, autocomplete="email")
+        ),
+        vol.Required(CONF_PASSWORD): TextSelector(
+            TextSelectorConfig(
+                type=TextSelectorType.PASSWORD, autocomplete="current-password"
+            )
+        ),
     }
 )
 
@@ -181,7 +200,6 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
                     GREENELY_ENERGY_STATISTICS: True,
                     GREENELY_STATISTICS_BACKFILL_DAYS: DEFAULT_STATISTICS_BACKFILL_DAYS,
                     GREENELY_PRICES: True,
-                    GREENELY_FACILITY_ID: stored_facility_id,
                 },
             )
 
@@ -195,7 +213,15 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
             {
                 vol.Required(
                     GREENELY_FACILITY_ID, default=default_facility_id
-                ): vol.In(facility_options),
+                ): SelectSelector(
+                    SelectSelectorConfig(
+                        options=[
+                            SelectOptionDict(value=fid, label=label)
+                            for fid, label in facility_options.items()
+                        ],
+                        mode=SelectSelectorMode.DROPDOWN,
+                    )
+                ),
             }
         )
         return self.async_show_form(step_id="facility", data_schema=data_schema)
@@ -230,8 +256,8 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
                 errors["base"] = "unknown"
             else:
                 configured_facility_id = (
-                    reauth_entry.options.get(GREENELY_FACILITY_ID)
-                    or reauth_entry.data.get(GREENELY_FACILITY_ID)
+                    reauth_entry.data.get(GREENELY_FACILITY_ID)
+                    or reauth_entry.options.get(GREENELY_FACILITY_ID)
                 )
                 facility_ids = {str(f["id"]) for f in facilities}
                 if (
@@ -255,8 +281,17 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
         )
         reauth_schema = vol.Schema(
             {
-                vol.Required(CONF_EMAIL, default=default_email): str,
-                vol.Required(CONF_PASSWORD): str,
+                vol.Required(CONF_EMAIL, default=default_email): TextSelector(
+                    TextSelectorConfig(
+                        type=TextSelectorType.EMAIL, autocomplete="email"
+                    )
+                ),
+                vol.Required(CONF_PASSWORD): TextSelector(
+                    TextSelectorConfig(
+                        type=TextSelectorType.PASSWORD,
+                        autocomplete="current-password",
+                    )
+                ),
             }
         )
         return self.async_show_form(
@@ -275,8 +310,13 @@ class GreenelyOptionsFlow(OptionsFlow):
         """Manage the Greenely options."""
         if user_input is not None:
             data = dict(user_input)
+            if GREENELY_STATISTICS_BACKFILL_DAYS in data:
+                data[GREENELY_STATISTICS_BACKFILL_DAYS] = int(
+                    data[GREENELY_STATISTICS_BACKFILL_DAYS]
+                )
             if (
-                GREENELY_FACILITY_ID not in data
+                GREENELY_FACILITY_ID not in self.config_entry.data
+                and GREENELY_FACILITY_ID not in data
                 and GREENELY_FACILITY_ID in self.config_entry.options
             ):
                 data[GREENELY_FACILITY_ID] = self.config_entry.options[
@@ -296,18 +336,25 @@ class GreenelyOptionsFlow(OptionsFlow):
                     default=self.config_entry.options.get(
                         GREENELY_ENERGY_STATISTICS, True
                     ),
-                ): bool,
+                ): BooleanSelector(),
                 vol.Optional(
                     GREENELY_STATISTICS_BACKFILL_DAYS,
                     default=self.config_entry.options.get(
                         GREENELY_STATISTICS_BACKFILL_DAYS,
                         DEFAULT_STATISTICS_BACKFILL_DAYS,
                     ),
-                ): vol.All(vol.Coerce(int), vol.Range(min=1, max=3650)),
+                ): NumberSelector(
+                    NumberSelectorConfig(
+                        min=1,
+                        max=3650,
+                        step=1,
+                        mode=NumberSelectorMode.BOX,
+                    )
+                ),
                 vol.Optional(
                     GREENELY_PRICES,
                     default=self.config_entry.options.get(GREENELY_PRICES, True),
-                ): bool,
+                ): BooleanSelector(),
             }
         )
 

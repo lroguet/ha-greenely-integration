@@ -17,8 +17,7 @@ from .const import (
     GREENELY_PRICES,
     GREENELY_STATISTICS_BACKFILL_DAYS,
 )
-from .prices import GreenelyPricesCoordinator
-from .statistics import GreenelyStatisticsCoordinator
+from .coordinator import GreenelyPricesCoordinator, GreenelyStatisticsCoordinator
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
 
@@ -44,8 +43,8 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
     api = GreenelyApi(email, password)
 
     configured_facility_id = (
-        entry.options.get(GREENELY_FACILITY_ID)
-        or entry.data.get(GREENELY_FACILITY_ID)
+        entry.data.get(GREENELY_FACILITY_ID)
+        or entry.options.get(GREENELY_FACILITY_ID)
     )
     if configured_facility_id:
         api.set_facility_id(configured_facility_id)
@@ -83,10 +82,10 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
             ),
             config_entry=entry,
         )
+        await statistics_coordinator.async_config_entry_first_refresh()
         # Keep a lightweight listener registered so DataUpdateCoordinator keeps
         # its periodic hourly refresh timer active even if sensors are disabled.
         entry.async_on_unload(statistics_coordinator.async_add_listener(lambda: None))
-        await statistics_coordinator.async_config_entry_first_refresh()
 
     prices_coordinator: GreenelyPricesCoordinator | None = None
     if entry.options.get(GREENELY_PRICES, entry.data.get(GREENELY_PRICES, True)):

@@ -14,6 +14,7 @@ except ModuleNotFoundError:
 
 install_ha_stubs()
 
+entity_mod = importlib.import_module("custom_components.greenely_energy.entity")
 prices_mod = importlib.import_module("custom_components.greenely_energy.prices")
 sensor_mod = importlib.import_module("custom_components.greenely_energy.sensor")
 stats_mod = importlib.import_module("custom_components.greenely_energy.statistics")
@@ -29,6 +30,16 @@ class TestSensors(unittest.TestCase):
             yesterday_date=date(2026, 11, 27),
         )
         sensor = sensor_mod.GreenelyYesterdayUsageSensor(coord, "123")
+        self.assertIsInstance(sensor, entity_mod.GreenelyEntity)
+        self.assertEqual(
+            sensor._attr_device_info,
+            {
+                "name": "Greenely Energy",
+                "identifiers": {("greenely_energy", "123")},
+                "manufacturer": "Greenely",
+                "entry_type": "service",
+            },
+        )
         self.assertTrue(sensor.has_entity_name)
         self.assertEqual(sensor.translation_key, "yesterday_usage")
         self.assertEqual(sensor.unique_id, "123_yesterday_usage")
@@ -42,6 +53,7 @@ class TestSensors(unittest.TestCase):
         coord = MagicMock()
         coord.data = None
         sensor = sensor_mod.GreenelyPricesSensor(coord, "123", currency="SEK")
+        self.assertIsInstance(sensor, entity_mod.GreenelyEntity)
         self.assertTrue(sensor.has_entity_name)
         self.assertEqual(sensor.translation_key, "prices")
         self.assertEqual(sensor.unique_id, "123_prices")
@@ -72,6 +84,7 @@ class TestSensors(unittest.TestCase):
         coord = MagicMock()
         coord.data = None
         sensor = sensor_mod.GreenelyPriceLevelSensor(coord, "123")
+        self.assertIsInstance(sensor, entity_mod.GreenelyEntity)
         self.assertTrue(sensor.has_entity_name)
         self.assertEqual(sensor.translation_key, "price_level")
         self.assertEqual(sensor.unique_id, "123_price_level")

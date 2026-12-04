@@ -1,0 +1,496 @@
+"""DataUpdateCoordinators for the Greenely Energy integration."""
+
+from __future__ import annotations
+
+from collections.abc import Callable
+from datetime import UTC, date, datetime, timedelta, tzinfo
+import logging
+from typing import Any
+
+from homeassistant.components.recorder import get_instance
+from homeassistant.components.recorder.models import StatisticMetaData
+from homeassistant.components.recorder.statistics import (
+    async_add_external_statistics,
+    get_last_statistics,
+    statistics_during_period,
+)
+from homeassistant.core import HomeAssistant, callback
+from homeassistant.exceptions import ConfigEntryAuthFailed
+from homeassistant.helpers.event import async_track_time_change
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
+
+from .api import GreenelyApi, GreenelyAuthError, GreenelyConnectionError
+from .const import DEFAULT_STATISTICS_BACKFILL_DAYS, DOMAIN
+from .prices import (
+    DAY_AHEAD_RETRY_INTERVAL,
+    DAY_AHEAD_START_HOUR,
+    MONTHLY_COST_REFRESH_INTERVAL,
+    MONTHLY_COST_REFRESH_TOLERANCE,
+    PRICES_UPDATE_INTERVAL,
+    GreenelyPricesData,
+    _compute_price_metrics,
+    _is_complete_day,
+    calculate_monthly_cost,
+    compute_next_prices_update_interval,
+    parse_spot_prices,
+    rollover_prices_data,
+)
+from .statistics import (
+    CONSUMPTION_STATISTIC_SUFFIX,
+    COST_SCALE_DIVISOR,
+    COST_STATISTIC_SUFFIX,
+    DEFAULT_CURRENCY,
+    ENERGY_SCALE_DIVISOR,
+    MAX_FETCH_CHUNK_DAYS,
+    STATISTICS_UPDATE_INTERVAL,
+    GreenelyStatisticsData,
+    _extract_last_stat,
+    build_cost_metadata,
+    build_energy_metadata,
+    build_statistic_data,
+    make_statistic_id,
+    parse_hourly_entries,
+    sum_entries_for_local_date,
+)
+
+_LOGGER = logging.getLogger(__name__)
+
+
+class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
+    """Coordinator that polls Greenely hourly spot prices and current month cost."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        api: GreenelyApi,
+        facility_id: str,
+        config_entry: Any = None,
+    ) -> None:
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=config_entry,
+            name=f"{DOMAIN}_{facility_id}_prices",
+            update_interval=PRICES_UPDATE_INTERVAL,
+        )
+        self._api = api
+        self._facility_id = str(facility_id)
+        self._last_spot_price_date: date | None = None
+        self._last_monthly_cost_fetch: datetime | None = None
+
+    def _should_fetch_spot_prices(self, now_local: datetime) -> bool:
+        """Return True if we should fetch fresh spot prices from the Greenely API."""
+        today_local = now_local.date()
+        tomorrow_local = today_local + timedelta(days=1)
+        if self.data is None or not _is_complete_day(self.data.current_day, today_local):
+            return True
+        if self._last_spot_price_date != today_local:
+            return True
+        if now_local.hour >= DAY_AHEAD_START_HOUR and not _is_complete_day(
+            self.data.next_day, tomorrow_local
+        ):
+            return True
+        return False
+
+    def _should_fetch_monthly_cost(self, now_utc: datetime) -> bool:
+        """Return True if at least one hour has elapsed since the last monthly cost poll."""
+        if self._last_monthly_cost_fetch is None:
+            return True
+        elapsed = now_utc - self._last_monthly_cost_fetch
+        return elapsed >= (MONTHLY_COST_REFRESH_INTERVAL - MONTHLY_COST_REFRESH_TOLERANCE)
+
+    @callback
+    def async_register_hour_boundary_listener(self) -> Callable[[], None]:
+        """Register a local :00:01 clock listener to advance cached prices each hour."""
+        return async_track_time_change(
+            self.hass,
+            self._handle_hour_boundary,
+            minute=0,
+            second=1,
+        )
+
+    @callback
+    def _handle_hour_boundary(self, _now: datetime) -> None:
+        """Update entities at the top of each hour from cached daily schedules."""
+        if self.data is None:
+            return
+        now_local = dt_util.now(dt_util.get_default_time_zone())
+        updated_data, needs_refresh = rollover_prices_data(self.data, now_local)
+        self.data = updated_data
+        self.async_update_listeners()
+        if needs_refresh and hasattr(self.hass, "async_create_task"):
+            self.hass.async_create_task(self.async_request_refresh())
+
+    async def _async_update_data(self) -> GreenelyPricesData:
+        """Fetch latest spot price schedules and monthly cost from Greenely."""
+        local_tz = dt_util.get_default_time_zone()
+        now_local = dt_util.now(local_tz)
+        today_local = now_local.date()
+        now_utc = now_local.astimezone(UTC)
+        spot_fetch_failed = False
+
+        try:
+            await self.hass.async_add_executor_job(self._api.ensure_auth)
+
+            if self._should_fetch_spot_prices(now_local):
+                spot_err: GreenelyConnectionError | None = None
+                try:
+                    spot_price_data = await self.hass.async_add_executor_job(
+                        self._api.get_spot_price, today_local
+                    )
+                except GreenelyConnectionError as err:
+                    spot_price_data = None
+                    spot_err = err
+
+                if spot_price_data is None or "data" not in spot_price_data:
+                    rolled_fallback: GreenelyPricesData | None = None
+                    if self.data is not None:
+                        candidate, needs_refresh = rollover_prices_data(
+                            self.data, now_local
+                        )
+                        if not needs_refresh and candidate.current_day:
+                            rolled_fallback = candidate
+
+                    if rolled_fallback is not None:
+                        _LOGGER.warning(
+                            "Failed to fetch Greenely spot price data; retaining cached schedule for today"
+                        )
+                        current_price = rolled_fallback.current_price
+                        todays_data = rolled_fallback.current_day
+                        tomorrows_data = rolled_fallback.next_day
+                        yesterdays_data = rolled_fallback.previous_day
+                        reference_average = rolled_fallback.reference_average
+                        price_level = rolled_fallback.price_level
+                        price_ratio = rolled_fallback.price_ratio
+                        spot_fetch_failed = True
+                    elif spot_err is not None:
+                        raise spot_err
+                    else:
+                        raise UpdateFailed("Failed to fetch Greenely spot price data")
+                else:
+                    current_price, todays_data, tomorrows_data, yesterdays_data = (
+                        parse_spot_prices(spot_price_data, now_local)
+                    )
+                    reference_average, price_level, price_ratio = _compute_price_metrics(
+                        current_price, todays_data
+                    )
+                    if _is_complete_day(todays_data, today_local):
+                        self._last_spot_price_date = today_local
+            else:
+                assert self.data is not None
+                rolled, _ = rollover_prices_data(self.data, now_local)
+                current_price = rolled.current_price
+                todays_data = rolled.current_day
+                tomorrows_data = rolled.next_day
+                yesterdays_data = rolled.previous_day
+                reference_average = rolled.reference_average
+                price_level = rolled.price_level
+                price_ratio = rolled.price_ratio
+
+            if self._should_fetch_monthly_cost(now_utc):
+                monthly_data = await self.hass.async_add_executor_job(
+                    self._api.get_monthly_cost, today_local
+                )
+                if monthly_data is not None:
+                    current_month = calculate_monthly_cost(monthly_data)
+                    self._last_monthly_cost_fetch = now_utc
+                else:
+                    _LOGGER.warning(
+                        "Failed to fetch Greenely monthly cost; retaining previous value"
+                    )
+                    current_month = (
+                        self.data.current_month if self.data is not None else None
+                    )
+            else:
+                current_month = (
+                    self.data.current_month if self.data is not None else None
+                )
+        except GreenelyAuthError as err:
+            raise ConfigEntryAuthFailed(
+                "Invalid Greenely credentials; please reauthenticate"
+            ) from err
+        except GreenelyConnectionError as err:
+            raise UpdateFailed(f"Unable to connect to Greenely API: {err}") from err
+
+        if spot_fetch_failed:
+            self.update_interval = DAY_AHEAD_RETRY_INTERVAL
+        else:
+            self.update_interval = compute_next_prices_update_interval(
+                now_local,
+                has_current_day=_is_complete_day(todays_data, today_local),
+                has_next_day=_is_complete_day(
+                    tomorrows_data, today_local + timedelta(days=1)
+                ),
+            )
+
+        return GreenelyPricesData(
+            current_price=current_price,
+            current_day=todays_data,
+            next_day=tomorrows_data,
+            previous_day=yesterdays_data,
+            current_month=current_month,
+            price_level=price_level,
+            reference_average=reference_average,
+            price_ratio=price_ratio,
+        )
+
+
+class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData]):
+    """Coordinator that imports Greenely hourly energy and cost data into HA LTS."""
+
+    def __init__(
+        self,
+        hass: HomeAssistant,
+        api: GreenelyApi,
+        facility_id: str,
+        backfill_days: int = DEFAULT_STATISTICS_BACKFILL_DAYS,
+        config_entry: Any = None,
+    ) -> None:
+        super().__init__(
+            hass,
+            _LOGGER,
+            config_entry=config_entry,
+            name=f"{DOMAIN}_{facility_id}_statistics",
+            update_interval=STATISTICS_UPDATE_INTERVAL,
+        )
+        self._api = api
+        self._facility_id = str(facility_id)
+        self._backfill_days = max(1, int(backfill_days))
+
+    async def _async_update_data(self) -> GreenelyStatisticsData:
+        """Fetch new hourly usage and cost into Home Assistant LTS."""
+        try:
+            await self.hass.async_add_executor_job(self._api.ensure_auth)
+
+            local_tz = dt_util.get_default_time_zone()
+            now_local = dt_util.now(local_tz)
+            yesterday_local = now_local.date() - timedelta(days=1)
+
+            consumption_id = make_statistic_id(
+                self._facility_id, CONSUMPTION_STATISTIC_SUFFIX
+            )
+            consumption_entries = await self._async_sync_series(
+                metadata=build_energy_metadata(
+                    consumption_id,
+                    f"Greenely Energy {self._facility_id} Electricity Consumption",
+                ),
+                fetch_fn=self._api.get_hourly_usage,
+                value_key="usage",
+                scale_divisor=ENERGY_SCALE_DIVISOR,
+                allow_negative=False,
+            )
+
+            yesterday_kwh = await self._async_resolve_yesterday_usage(
+                consumption_id=consumption_id,
+                fetched_entries=consumption_entries,
+                yesterday_local=yesterday_local,
+                local_tz=local_tz,
+            )
+
+            currency = getattr(getattr(self.hass, "config", None), "currency", None)
+            cost_id = make_statistic_id(self._facility_id, COST_STATISTIC_SUFFIX)
+            try:
+                await self._async_sync_series(
+                    metadata=build_cost_metadata(
+                        cost_id,
+                        f"Greenely Energy {self._facility_id} Electricity Cost",
+                        currency=currency or DEFAULT_CURRENCY,
+                    ),
+                    fetch_fn=self._api.get_hourly_cost,
+                    value_key="cost",
+                    scale_divisor=COST_SCALE_DIVISOR,
+                    allow_negative=True,
+                )
+            except (UpdateFailed, GreenelyConnectionError) as err:
+                _LOGGER.warning("Skipping Greenely electricity cost statistics: %s", err)
+        except GreenelyAuthError as err:
+            raise ConfigEntryAuthFailed(
+                "Invalid Greenely credentials; please reauthenticate"
+            ) from err
+        except GreenelyConnectionError as err:
+            raise UpdateFailed(f"Unable to connect to Greenely API: {err}") from err
+
+        return GreenelyStatisticsData(
+            yesterday_usage_kwh=yesterday_kwh,
+            yesterday_date=yesterday_local,
+        )
+
+    async def _async_resolve_yesterday_usage(
+        self,
+        consumption_id: str,
+        fetched_entries: list[tuple[datetime, float]] | None,
+        yesterday_local: date,
+        local_tz: tzinfo,
+    ) -> float | None:
+        """Compute yesterday's total kWh from fetched hourly data or recorder LTS."""
+        if fetched_entries is not None:
+            from_entries = sum_entries_for_local_date(
+                fetched_entries, yesterday_local, local_tz
+            )
+            if from_entries is not None:
+                return from_entries
+
+        if (
+            self.data is not None
+            and self.data.yesterday_date == yesterday_local
+            and self.data.yesterday_usage_kwh is not None
+        ):
+            return self.data.yesterday_usage_kwh
+
+        # Fallback to Home Assistant's recorder DB when API polling was skipped
+        # (e.g. right after a restart when today's completed hours are already stored).
+        start_local = datetime(
+            yesterday_local.year,
+            yesterday_local.month,
+            yesterday_local.day,
+            tzinfo=local_tz,
+        )
+        end_local = start_local + timedelta(days=1)
+        try:
+            period_stats = await get_instance(self.hass).async_add_executor_job(
+                statistics_during_period,
+                self.hass,
+                start_local.astimezone(UTC),
+                end_local.astimezone(UTC),
+                {consumption_id},
+                "day",
+                None,
+                {"change"},
+            )
+        except Exception as err:  # pragma: no cover - defensive recorder guard
+            _LOGGER.debug(
+                "Unable to read yesterday usage from recorder for %s: %s",
+                consumption_id,
+                err,
+            )
+            return None
+
+        rows = period_stats.get(consumption_id) if period_stats else None
+        if not rows:
+            return None
+        changes = [
+            float(row["change"])
+            for row in rows
+            if isinstance(row.get("change"), (int, float))
+        ]
+        return round(sum(changes), 3) if changes else None
+
+    async def _async_sync_series(
+        self,
+        metadata: StatisticMetaData,
+        fetch_fn: Callable[[date, date], dict[str, Any] | None],
+        value_key: str,
+        scale_divisor: float = ENERGY_SCALE_DIVISOR,
+        allow_negative: bool = False,
+    ) -> list[tuple[datetime, float]] | None:
+        """Synchronize a single hourly series into HA external Long-Term Statistics.
+
+        Returns the fetched (utc_start, value) entries, or None if already up to date.
+        """
+        statistic_id = metadata["statistic_id"]
+        last_stats = await get_instance(self.hass).async_add_executor_job(
+            get_last_statistics,
+            self.hass,
+            1,
+            statistic_id,
+            True,
+            {"sum"},
+        )
+        last_start_ts, last_sum = _extract_last_stat(last_stats, statistic_id)
+
+        local_tz = dt_util.get_default_time_zone()
+        now_local = dt_util.now(local_tz)
+        current_hour_utc = now_local.astimezone(UTC).replace(
+            minute=0, second=0, microsecond=0
+        )
+        local_today = now_local.date()
+        # Request through tomorrow (exclusive) so any completed hours Greenely
+        # already has for today are included; build_statistic_data enforces
+        # dt_utc < current_hour_utc so in-progress/future hours are never written.
+        end_date = local_today + timedelta(days=1)
+
+        if last_start_ts is None:
+            start_date = local_today - timedelta(days=self._backfill_days)
+            _LOGGER.info(
+                "Backfilling %s days of Greenely statistics for %s (%s -> %s)",
+                self._backfill_days,
+                statistic_id,
+                start_date,
+                end_date,
+            )
+        else:
+            next_expected_utc = datetime.fromtimestamp(
+                last_start_ts, tz=UTC
+            ) + timedelta(hours=1)
+            if next_expected_utc >= current_hour_utc:
+                _LOGGER.debug(
+                    "Greenely statistics for %s are already up to date through %s",
+                    statistic_id,
+                    current_hour_utc - timedelta(hours=1),
+                )
+                return None
+            last_local_date = datetime.fromtimestamp(last_start_ts, tz=local_tz).date()
+            start_date = last_local_date - timedelta(days=1)
+
+        entries = await self._async_fetch_chunked_hourly(
+            fetch_fn=fetch_fn,
+            start_date=start_date,
+            end_date=end_date,
+            value_key=value_key,
+            local_tz=local_tz,
+            scale_divisor=scale_divisor,
+            allow_negative=allow_negative,
+        )
+
+        stats = build_statistic_data(
+            entries, last_start_ts, last_sum, max_start_utc=current_hour_utc
+        )
+        if not stats:
+            _LOGGER.debug("No new finalized hourly entries found for %s", statistic_id)
+            return entries
+
+        async_add_external_statistics(self.hass, metadata, stats)
+        _LOGGER.debug(
+            "Imported %s hourly statistics entries for %s (latest sum: %.3f %s)",
+            len(stats),
+            statistic_id,
+            stats[-1]["sum"],
+            metadata.get("unit_of_measurement", ""),
+        )
+        return entries
+
+    async def _async_fetch_chunked_hourly(
+        self,
+        fetch_fn: Callable[[date, date], dict[str, Any] | None],
+        start_date: date,
+        end_date: date,
+        value_key: str,
+        local_tz: tzinfo,
+        scale_divisor: float = ENERGY_SCALE_DIVISOR,
+        allow_negative: bool = False,
+    ) -> list[tuple[datetime, float]]:
+        """Fetch hourly data in bounded date chunks and merge chronologically."""
+        merged: dict[datetime, float] = {}
+        chunk_start = start_date
+
+        while chunk_start < end_date:
+            chunk_end = min(chunk_start + timedelta(days=MAX_FETCH_CHUNK_DAYS), end_date)
+            response = await self.hass.async_add_executor_job(
+                fetch_fn, chunk_start, chunk_end
+            )
+            if response is None:
+                raise UpdateFailed(
+                    f"Failed to fetch Greenely hourly data for {chunk_start} -> {chunk_end}"
+                )
+            for dt_utc, val in parse_hourly_entries(
+                response,
+                value_key,
+                local_tz,
+                scale_divisor=scale_divisor,
+                allow_negative=allow_negative,
+            ):
+                merged[dt_utc] = val
+            chunk_start = chunk_end
+
+        return sorted(merged.items(), key=lambda pair: pair[0])

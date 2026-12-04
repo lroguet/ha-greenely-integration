@@ -11,24 +11,13 @@ from homeassistant.components.sensor import (
 )
 from homeassistant.const import UnitOfEnergy
 from homeassistant.core import HomeAssistant
-from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
-from homeassistant.helpers.update_coordinator import CoordinatorEntity
 
 from . import GreenelyConfigEntry
-from .const import DOMAIN
-from .prices import PRICE_LEVEL_OPTIONS, GreenelyPricesCoordinator
-from .statistics import DEFAULT_CURRENCY, GreenelyStatisticsCoordinator
-
-
-def _greenely_device_info(facility_id: str) -> DeviceInfo:
-    """Return shared DeviceInfo for Greenely Energy entities."""
-    return DeviceInfo(
-        name="Greenely Energy",
-        identifiers={(DOMAIN, str(facility_id))},
-        manufacturer="Greenely",
-        entry_type=DeviceEntryType.SERVICE,
-    )
+from .coordinator import GreenelyPricesCoordinator, GreenelyStatisticsCoordinator
+from .entity import GreenelyEntity
+from .prices import PRICE_LEVEL_OPTIONS
+from .statistics import DEFAULT_CURRENCY
 
 
 async def async_setup_entry(
@@ -70,7 +59,7 @@ async def async_setup_entry(
 
 
 class GreenelyYesterdayUsageSensor(
-    CoordinatorEntity[GreenelyStatisticsCoordinator], SensorEntity
+    GreenelyEntity[GreenelyStatisticsCoordinator], SensorEntity
 ):
     """Lightweight sensor reporting yesterday's total electricity usage in kWh.
 
@@ -78,7 +67,6 @@ class GreenelyYesterdayUsageSensor(
     with zero extra API requests.
     """
 
-    _attr_has_entity_name = True
     _attr_translation_key = "yesterday_usage"
     _attr_icon = "mdi:lightning-bolt"
     _attr_device_class = SensorDeviceClass.ENERGY
@@ -90,10 +78,7 @@ class GreenelyYesterdayUsageSensor(
         coordinator: GreenelyStatisticsCoordinator,
         facility_id: str,
     ) -> None:
-        super().__init__(coordinator)
-        self._facility_id = str(facility_id)
-        self._attr_unique_id = f"{self._facility_id}_yesterday_usage"
-        self._attr_device_info = _greenely_device_info(self._facility_id)
+        super().__init__(coordinator, facility_id, "yesterday_usage")
 
     @property
     def native_value(self) -> float | None:
@@ -111,11 +96,10 @@ class GreenelyYesterdayUsageSensor(
 
 
 class GreenelyPricesSensor(
-    CoordinatorEntity[GreenelyPricesCoordinator], SensorEntity
+    GreenelyEntity[GreenelyPricesCoordinator], SensorEntity
 ):
     """Sensor exposing current and upcoming hourly spot prices."""
 
-    _attr_has_entity_name = True
     _attr_translation_key = "prices"
     _attr_icon = "mdi:account-cash"
     _attr_state_class = SensorStateClass.MEASUREMENT
@@ -126,10 +110,7 @@ class GreenelyPricesSensor(
         facility_id: str,
         currency: str = DEFAULT_CURRENCY,
     ) -> None:
-        super().__init__(coordinator)
-        self._facility_id = str(facility_id)
-        self._attr_unique_id = f"{self._facility_id}_prices"
-        self._attr_device_info = _greenely_device_info(self._facility_id)
+        super().__init__(coordinator, facility_id, "prices")
         self._attr_native_unit_of_measurement = f"{currency}/kWh"
 
     @property
@@ -155,11 +136,10 @@ class GreenelyPricesSensor(
 
 
 class GreenelyPriceLevelSensor(
-    CoordinatorEntity[GreenelyPricesCoordinator], SensorEntity
+    GreenelyEntity[GreenelyPricesCoordinator], SensorEntity
 ):
     """Enum sensor classifying the current spot price relative to today's average."""
 
-    _attr_has_entity_name = True
     _attr_translation_key = "price_level"
     _attr_icon = "mdi:gauge"
     _attr_device_class = SensorDeviceClass.ENUM
@@ -172,10 +152,7 @@ class GreenelyPriceLevelSensor(
         coordinator: GreenelyPricesCoordinator,
         facility_id: str,
     ) -> None:
-        super().__init__(coordinator)
-        self._facility_id = str(facility_id)
-        self._attr_unique_id = f"{self._facility_id}_price_level"
-        self._attr_device_info = _greenely_device_info(self._facility_id)
+        super().__init__(coordinator, facility_id, "price_level")
 
     @property
     def native_value(self) -> str | None:
