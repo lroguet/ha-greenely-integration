@@ -43,18 +43,28 @@ from .const import (
 
 _LOGGER = logging.getLogger(__name__)
 
-STEP_USER_DATA_SCHEMA = vol.Schema(
-    {
-        vol.Required(CONF_EMAIL): TextSelector(
-            TextSelectorConfig(type=TextSelectorType.EMAIL, autocomplete="email")
-        ),
-        vol.Required(CONF_PASSWORD): TextSelector(
-            TextSelectorConfig(
-                type=TextSelectorType.PASSWORD, autocomplete="current-password"
-            )
-        ),
-    }
-)
+def _build_credentials_schema(default_email: str | None = None) -> vol.Schema:
+    """Build the email/password schema used by user and reauth steps."""
+    email_field = (
+        vol.Required(CONF_EMAIL, default=default_email)
+        if default_email is not None
+        else vol.Required(CONF_EMAIL)
+    )
+    return vol.Schema(
+        {
+            email_field: TextSelector(
+                TextSelectorConfig(type=TextSelectorType.EMAIL, autocomplete="email")
+            ),
+            vol.Required(CONF_PASSWORD): TextSelector(
+                TextSelectorConfig(
+                    type=TextSelectorType.PASSWORD, autocomplete="current-password"
+                )
+            ),
+        }
+    )
+
+
+STEP_USER_DATA_SCHEMA = _build_credentials_schema()
 
 
 def format_facility_label(facility: dict[str, Any]) -> str:
@@ -165,8 +175,13 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
                 self._facilities = facilities
                 return await self.async_step_facility()
 
+        default_email = (
+            user_input.get(CONF_EMAIL) if user_input is not None else None
+        )
         return self.async_show_form(
-            step_id="user", data_schema=STEP_USER_DATA_SCHEMA, errors=errors
+            step_id="user",
+            data_schema=_build_credentials_schema(default_email),
+            errors=errors,
         )
 
     async def async_step_facility(
@@ -279,24 +294,9 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
             if user_input is not None and CONF_EMAIL in user_input
             else reauth_entry.data.get(CONF_EMAIL, "")
         )
-        reauth_schema = vol.Schema(
-            {
-                vol.Required(CONF_EMAIL, default=default_email): TextSelector(
-                    TextSelectorConfig(
-                        type=TextSelectorType.EMAIL, autocomplete="email"
-                    )
-                ),
-                vol.Required(CONF_PASSWORD): TextSelector(
-                    TextSelectorConfig(
-                        type=TextSelectorType.PASSWORD,
-                        autocomplete="current-password",
-                    )
-                ),
-            }
-        )
         return self.async_show_form(
             step_id="reauth_confirm",
-            data_schema=reauth_schema,
+            data_schema=_build_credentials_schema(default_email),
             errors=errors,
         )
 
@@ -322,7 +322,7 @@ class GreenelyOptionsFlow(OptionsFlow):
                 data[GREENELY_FACILITY_ID] = self.config_entry.options[
                     GREENELY_FACILITY_ID
                 ]
-            return self.async_create_entry(title="Manage Greenely Energy", data=data)
+            return self.async_create_entry(data=data)
 
         return self.async_show_form(
             step_id="init", data_schema=self._get_options_schema()

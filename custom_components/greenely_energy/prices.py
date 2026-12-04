@@ -171,7 +171,7 @@ def parse_spot_prices(
     return current_price, todays_data, tomorrows_data, yesterdays_data
 
 
-def _is_complete_day(
+def is_complete_day(
     entries: list[dict[str, Any]],
     expected_date: date | None = None,
 ) -> bool:
@@ -183,7 +183,7 @@ def _is_complete_day(
     return True
 
 
-def _compute_price_metrics(
+def compute_price_metrics(
     current_price: float | None,
     current_day: list[dict[str, Any]],
 ) -> tuple[float | None, str | None, float | None]:
@@ -241,7 +241,7 @@ def rollover_prices_data(
         (entry["price"] for entry in current_day if entry.get("time") == target_time),
         None,
     )
-    reference_average, price_level, price_ratio = _compute_price_metrics(
+    reference_average, price_level, price_ratio = compute_price_metrics(
         current_price, current_day
     )
 

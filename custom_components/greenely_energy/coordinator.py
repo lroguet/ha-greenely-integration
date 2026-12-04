@@ -29,8 +29,8 @@ from .prices import (
     MONTHLY_COST_REFRESH_TOLERANCE,
     PRICES_UPDATE_INTERVAL,
     GreenelyPricesData,
-    _compute_price_metrics,
-    _is_complete_day,
+    compute_price_metrics,
+    is_complete_day,
     calculate_monthly_cost,
     compute_next_prices_update_interval,
     parse_spot_prices,
@@ -45,7 +45,7 @@ from .statistics import (
     MAX_FETCH_CHUNK_DAYS,
     STATISTICS_UPDATE_INTERVAL,
     GreenelyStatisticsData,
-    _extract_last_stat,
+    extract_last_stat,
     build_cost_metadata,
     build_energy_metadata,
     build_statistic_data,
@@ -83,11 +83,11 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
         """Return True if we should fetch fresh spot prices from the Greenely API."""
         today_local = now_local.date()
         tomorrow_local = today_local + timedelta(days=1)
-        if self.data is None or not _is_complete_day(self.data.current_day, today_local):
+        if self.data is None or not is_complete_day(self.data.current_day, today_local):
             return True
         if self._last_spot_price_date != today_local:
             return True
-        if now_local.hour >= DAY_AHEAD_START_HOUR and not _is_complete_day(
+        if now_local.hour >= DAY_AHEAD_START_HOUR and not is_complete_day(
             self.data.next_day, tomorrow_local
         ):
             return True
@@ -172,10 +172,10 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
                     current_price, todays_data, tomorrows_data, yesterdays_data = (
                         parse_spot_prices(spot_price_data, now_local)
                     )
-                    reference_average, price_level, price_ratio = _compute_price_metrics(
+                    reference_average, price_level, price_ratio = compute_price_metrics(
                         current_price, todays_data
                     )
-                    if _is_complete_day(todays_data, today_local):
+                    if is_complete_day(todays_data, today_local):
                         self._last_spot_price_date = today_local
             else:
                 assert self.data is not None
@@ -218,8 +218,8 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
         else:
             self.update_interval = compute_next_prices_update_interval(
                 now_local,
-                has_current_day=_is_complete_day(todays_data, today_local),
-                has_next_day=_is_complete_day(
+                has_current_day=is_complete_day(todays_data, today_local),
+                has_next_day=is_complete_day(
                     tomorrows_data, today_local + timedelta(days=1)
                 ),
             )
@@ -397,7 +397,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
             True,
             {"sum"},
         )
-        last_start_ts, last_sum = _extract_last_stat(last_stats, statistic_id)
+        last_start_ts, last_sum = extract_last_stat(last_stats, statistic_id)
 
         local_tz = dt_util.get_default_time_zone()
         now_local = dt_util.now(local_tz)

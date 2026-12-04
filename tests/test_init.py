@@ -6,7 +6,7 @@ import asyncio
 import importlib
 import types
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 try:
     from tests.common import install_ha_stubs
@@ -123,6 +123,120 @@ class TestInit(unittest.TestCase):
             self.assertRaises(ConfigEntryNotReady),
         ):
             asyncio.run(init_mod.async_setup_entry(hass, entry))
+
+    def test_setup_entry_fetches_facility_id_and_handles_errors(self) -> None:
+        hass = HomeAssistant()
+        hass.config_entries = MagicMock()
+
+        async def _forward(_entry, _platforms):
+            return None
+
+        hass.config_entries.async_forward_entry_setups = _forward
+
+        class FakeEntry:
+            entry_id = "entry_lookup"
+            data = {"email": "a@b.se", "password": "pw"}
+            options = {"energy_statistics": False, "prices": False}
+            runtime_data = None
+            unload_callbacks: list = []
+
+            def async_on_unload(self, cb):
+                self.unload_callbacks.append(cb)
+
+            def add_update_listener(self, cb):
+                return lambda: None
+
+        # Error paths when facility_id lookup fails or returns None
+        for effect, return_val, expected_exc in (
+            (api_mod.GreenelyAuthError("expired"), None, ConfigEntryAuthFailed),
+            (api_mod.GreenelyConnectionError("timeout"), None, ConfigEntryNotReady),
+            (None, None, ConfigEntryNotReady),
+        ):
+            fake_api = MagicMock()
+            fake_api.get_facility_id.side_effect = effect
+            fake_api.get_facility_id.return_value = return_val
+            entry = FakeEntry()
+            with (
+                patch.object(init_mod, "GreenelyApi", return_value=fake_api),
+                self.assertRaises(expected_exc),
+            ):
+                asyncio.run(init_mod.async_setup_entry(hass, entry))
+
+        # Success path when facility_id is fetched from API and coordinators disabled
+        ok_api = MagicMock()
+        ok_api.get_facility_id.return_value = "4321"
+        ok_entry = FakeEntry()
+        with patch.object(init_mod, "GreenelyApi", return_value=ok_api):
+            ok = asyncio.run(init_mod.async_setup_entry(hass, ok_entry))
+        self.assertTrue(ok)
+        self.assertEqual(ok_entry.runtime_data.facility_id, "4321")
+        self.assertIsNone(ok_entry.runtime_data.statistics_coordinator)
+        self.assertIsNone(ok_entry.runtime_data.prices_coordinator)
+        ok_api.set_facility_id.assert_called_once_with("4321")
+
+    def test_setup_entry_cleans_up_statistics_coordinator_if_prices_first_refresh_fails(
+        self,
+    ) -> None:
+        hass = HomeAssistant()
+        hass.config_entries = MagicMock()
+
+        class FakeEntry:
+            entry_id = "entry_partial_fail"
+            data = {"email": "a@b.se", "password": "pw", "facility_id": 1234}
+            options = {"energy_statistics": True, "prices": True}
+            runtime_data = None
+            unload_callbacks: list = []
+
+            def async_on_unload(self, cb):
+                self.unload_callbacks.append(cb)
+
+            def add_update_listener(self, cb):
+                return lambda: None
+
+        entry = FakeEntry()
+        fake_api = MagicMock()
+        fake_api.get_hourly_usage.return_value = {}
+        fake_api.get_hourly_cost.return_value = {}
+        fake_api.get_spot_price.return_value = None
+
+        shutdown_mock = AsyncMock()
+        with (
+            patch.object(init_mod, "GreenelyApi", return_value=fake_api),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "statistics_during_period", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics"),
+            patch.object(
+                coord_mod.GreenelyStatisticsCoordinator,
+                "async_shutdown",
+                shutdown_mock,
+            ),
+            self.assertRaises(ConfigEntryNotReady),
+        ):
+            asyncio.run(init_mod.async_setup_entry(hass, entry))
+
+        shutdown_mock.assert_awaited_once()
+        self.assertEqual(entry.unload_callbacks, [])
+        self.assertEqual(hass._time_change_listeners, [])
+
+        # Also verify prices first-refresh failure when statistics is disabled
+        no_stats_entry = FakeEntry()
+        no_stats_entry.options = {"energy_statistics": False, "prices": True}
+        with (
+            patch.object(init_mod, "GreenelyApi", return_value=fake_api),
+            self.assertRaises(ConfigEntryNotReady),
+        ):
+            asyncio.run(init_mod.async_setup_entry(hass, no_stats_entry))
+
+        # And statistics first-refresh failure raises ConfigEntryNotReady cleanly
+        stats_fail_api = MagicMock()
+        stats_fail_api.get_hourly_usage.return_value = None
+        stats_fail_entry = FakeEntry()
+        with (
+            patch.object(init_mod, "GreenelyApi", return_value=stats_fail_api),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            self.assertRaises(ConfigEntryNotReady),
+        ):
+            asyncio.run(init_mod.async_setup_entry(hass, stats_fail_entry))
 
 
 if __name__ == "__main__":

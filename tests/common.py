@@ -177,7 +177,7 @@ def install_ha_stubs() -> None:
                 "errors": errors or {},
             }
 
-        def async_create_entry(self, *, title, data):
+        def async_create_entry(self, *, data, title=""):
             return {"type": "create_entry", "title": title, "data": data}
 
     ce_mod.ConfigEntry = ConfigEntry  # type: ignore[attr-defined]

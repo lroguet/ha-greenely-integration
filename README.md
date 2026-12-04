@@ -5,7 +5,7 @@
 
 # Greenely Energy
 
-Custom component to import hourly electricity usage, cost, and spot prices from [Greenely](https://www.greenely.se/) into [Home Assistant](https://www.home-assistant.io/). Hourly kWh consumption and electricity cost work out of the box with Home Assistant's native [Energy Dashboard](https://www.home-assistant.io/docs/energy/)—no templates, helpers, or extra add-ons required.
+Custom component to import hourly electricity usage, cost, and spot prices from the Swedish electricity provider [Greenely](https://www.greenely.se/) into [Home Assistant](https://www.home-assistant.io/). Hourly kWh consumption and electricity cost work out of the box with Home Assistant's native [Energy Dashboard](https://www.home-assistant.io/docs/energy/)—no templates, helpers, or extra add-ons required.
 
 ## Features
 - **Native Energy Dashboard support (Long-Term Statistics)**  
@@ -16,7 +16,7 @@ Imports finalized hourly kWh consumption and hourly electricity cost directly in
 Lightweight `kWh` sensor computed from the hourly data (zero extra API calls).  
 
 - **Spot Price sensor (`sensor.greenely_energy_prices`)**  
-Live hourly electricity price (`SEK/kWh`) with today, tomorrow, and yesterday hourly schedules in attributes plus current month cost.  
+Live hourly electricity price (in your Home Assistant currency, defaulting to `SEK/kWh`) with today, tomorrow, and yesterday hourly schedules in attributes plus current month cost.  
 
 - **Relative Price Level sensor (`sensor.greenely_energy_price_level`)**  
 Enum sensor classifying the current hour (`very_cheap`, `cheap`, `normal`, `expensive`, `very_expensive`) relative to today's 24-hour average so automations don't rely on hardcoded price thresholds.  
@@ -75,7 +75,7 @@ Open **Settings → Devices & Services → Greenely Energy → Configure**:
 </p>
 
 ### Reauthentication
-If your Greenely credentials expire or your password changes, Home Assistant displays a **Reconfigure** / **Reauthenticate** prompt on the **Greenely Energy** card under **Settings → Devices & Services**. Sign in again with the Greenely account that owns the configured facility—your existing entities, entity IDs, and imported Energy Dashboard statistics are preserved.
+If your Greenely credentials expire or your password changes, Home Assistant displays an automatic **Reauthenticate** prompt on the **Greenely Energy** card under **Settings → Devices & Services**. Sign in again with the Greenely account that owns the configured facility—your existing entities, entity IDs, and imported Energy Dashboard statistics are preserved.
 
 ## Energy Dashboard
 When **Energy Dashboard statistics** is enabled (default), hourly consumption and cost are automatically imported as external statistics:
@@ -83,7 +83,7 @@ When **Energy Dashboard statistics** is enabled (default), hourly consumption an
 1. Open **Settings → Dashboards → Energy**.
 2. Under **Electricity grid → Grid consumption**, click **Add consumption**.
 3. Select **Greenely Energy `<facility_id>` Electricity Consumption** (`greenely_energy:<facility_id>_electricity_consumption`).
-4. Under **Track total costs**, choose **Use an entity tracking the total costs** and select **Greenely Energy `<facility_id>` Electricity Cost** (`greenely_energy:<facility_id>_electricity_cost`). *(Do not select `sensor.greenely_energy_prices` here—that entity reports the live rate in `SEK/kWh`, not cumulative total cost.)*
+4. Under **Track total costs**, choose **Use an entity tracking the total costs** and select **Greenely Energy `<facility_id>` Electricity Cost** (`greenely_energy:<facility_id>_electricity_cost`). *(Do not select `sensor.greenely_energy_prices` here—that entity reports the live hourly rate, not cumulative total cost.)*
 
 The integration fetches completed hours through today whenever Greenely publishes them (skipping the in-progress current hour and any unreported/null hours). If your grid operator only delivers meter readings to Greenely the following day, **Today** will stay blank until tomorrow's readings arrive, while **Yesterday**, **Week**, **Month**, and **Year** views populate automatically with hourly bars.
 

@@ -264,7 +264,7 @@ def sum_entries_for_local_date(
     return round(sum(matching), 3)
 
 
-def _extract_last_stat(
+def extract_last_stat(
     last_stats: dict[str, list[dict[str, Any]]],
     statistic_id: str,
 ) -> tuple[int | None, float]:

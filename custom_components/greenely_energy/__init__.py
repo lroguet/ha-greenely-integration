@@ -51,6 +51,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
 
     try:
         await hass.async_add_executor_job(api.ensure_auth)
+        if configured_facility_id:
+            facility_id = str(configured_facility_id)
+        else:
+            fetched_facility_id = await hass.async_add_executor_job(
+                api.get_facility_id
+            )
+            if not fetched_facility_id:
+                raise ConfigEntryNotReady("Unable to fetch Greenely facility ID")
+            facility_id = str(fetched_facility_id)
     except GreenelyAuthError as err:
         raise ConfigEntryAuthFailed(
             "Invalid Greenely credentials; please reauthenticate"
@@ -59,14 +68,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
         raise ConfigEntryNotReady(
             f"Unable to connect to Greenely API: {err}"
         ) from err
-
-    if configured_facility_id:
-        facility_id = str(configured_facility_id)
-    else:
-        fetched_facility_id = await hass.async_add_executor_job(api.get_facility_id)
-        if not fetched_facility_id:
-            raise ConfigEntryNotReady("Unable to fetch Greenely facility ID")
-        facility_id = str(fetched_facility_id)
 
     api.set_facility_id(facility_id)
 
@@ -83,9 +84,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
             config_entry=entry,
         )
         await statistics_coordinator.async_config_entry_first_refresh()
-        # Keep a lightweight listener registered so DataUpdateCoordinator keeps
-        # its periodic hourly refresh timer active even if sensors are disabled.
-        entry.async_on_unload(statistics_coordinator.async_add_listener(lambda: None))
 
     prices_coordinator: GreenelyPricesCoordinator | None = None
     if entry.options.get(GREENELY_PRICES, entry.data.get(GREENELY_PRICES, True)):
@@ -95,7 +93,18 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
             facility_id=facility_id,
             config_entry=entry,
         )
-        await prices_coordinator.async_config_entry_first_refresh()
+        try:
+            await prices_coordinator.async_config_entry_first_refresh()
+        except Exception:
+            if statistics_coordinator is not None:
+                await statistics_coordinator.async_shutdown()
+            raise
+
+    if statistics_coordinator is not None:
+        # Keep a lightweight listener registered so DataUpdateCoordinator keeps
+        # its periodic hourly refresh timer active even if sensors are disabled.
+        entry.async_on_unload(statistics_coordinator.async_add_listener(lambda: None))
+    if prices_coordinator is not None:
         entry.async_on_unload(
             prices_coordinator.async_register_hour_boundary_listener()
         )
