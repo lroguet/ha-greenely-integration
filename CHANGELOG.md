@@ -5,11 +5,21 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.1.1] - Unreleased
+## [1.2.0] - 2026-12-04
+
+### Added
+- Field descriptions (`data_description`) for all config, reauthentication, and options flow steps in English (`en.json`) and Swedish (`sv.json`).
+- Shared `GreenelyEntity` base class in `entity.py` and dedicated `coordinator.py` module for `GreenelyPricesCoordinator` and `GreenelyStatisticsCoordinator`.
+- Documentation in `README.md` covering prerequisites, reauthentication, dynamic currency support, and integration removal steps.
 
 ### Changed
 - Cached JWT authentication with proactive `exp` refresh and thread-safe retry-on-`401`/`403`, eliminating per-poll `GET /v1/checkauth` requests while preserving automatic reauthentication on invalid credentials.
 - Replaced 10-minute spot-price polling with local `:00:01` hour-boundary state rollover (zero API calls, including automatic midnight schedule rotation), 15-minute day-ahead checks starting at 13:00 until a full day-ahead schedule (`>= 23` hours, DST-safe) is published, and hourly `current_month` cost refreshes (~85% fewer daily API requests). Transient spot-price fetch failures preserve valid cached today schedules instead of marking price sensors unavailable.
+- Upgraded config, reauthentication, and options flows to use Home Assistant UI selectors, preserve the submitted email on authentication/connection errors, and stop duplicating `facility_id` in entry options.
+- Expanded unit test suite to 47 tests with 100% statement and branch coverage on `config_flow.py` and `entity.py`.
+
+### Fixed
+- Hardened `async_setup_entry` so facility lookup failures raise `ConfigEntryAuthFailed` or `ConfigEntryNotReady` and `statistics_coordinator` is shut down cleanly if `prices_coordinator` fails its initial refresh.
 
 ## [1.1.0] - 2026-12-03
 
