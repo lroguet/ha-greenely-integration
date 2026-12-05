@@ -5,7 +5,7 @@
 
 # Greenely Energy
 
-Custom component to import hourly electricity usage, cost, and spot prices from the Swedish electricity provider [Greenely](https://www.greenely.se/) into [Home Assistant](https://www.home-assistant.io/). Hourly kWh consumption and electricity cost work out of the box with Home Assistant's native [Energy Dashboard](https://www.home-assistant.io/docs/energy/)—no templates, helpers, or extra add-ons required.
+Custom component to import hourly electricity usage, cost, and spot prices from the Nordic electricity provider [Greenely](https://www.greenely.com/) (available in Sweden and Finland) into [Home Assistant](https://www.home-assistant.io/). Hourly kWh consumption and electricity cost work out of the box with Home Assistant's native [Energy Dashboard](https://www.home-assistant.io/docs/energy/)—no templates, helpers, or extra add-ons required.
 
 ## Features
 - **Native Energy Dashboard support (Long-Term Statistics)**  

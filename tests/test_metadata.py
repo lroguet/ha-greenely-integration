@@ -29,34 +29,59 @@ class TestIntegrationMetadata(unittest.TestCase):
 
         hacs = json.loads((REPO_ROOT / "hacs.json").read_text(encoding="utf-8"))
         self.assertEqual(hacs["name"], "Greenely Energy")
+        self.assertEqual(hacs["country"], ["FI", "SE"])
         self.assertNotIn("render_readme", hacs)
         self.assertIn("homeassistant", hacs)
 
     def test_translations_parity_and_entity_keys(self) -> None:
         trans_dir = REPO_ROOT / "custom_components" / "greenely_energy" / "translations"
-        en = json.loads((trans_dir / "en.json").read_text(encoding="utf-8"))
-        sv = json.loads((trans_dir / "sv.json").read_text(encoding="utf-8"))
+        translations = {
+            path.stem: json.loads(path.read_text(encoding="utf-8"))
+            for path in sorted(trans_dir.glob("*.json"))
+        }
+        self.assertEqual(set(translations.keys()), {"en", "fi", "sv"})
+        en = translations["en"]
 
         def key_tree(obj: object) -> object:
             if isinstance(obj, dict):
                 return {k: key_tree(v) for k, v in sorted(obj.items())}
             return None
 
-        self.assertEqual(key_tree(en), key_tree(sv))
-        for section, steps in (
-            ("config", ("user", "facility", "reauth_confirm")),
-            ("options", ("init",)),
-        ):
-            for step_id in steps:
-                step = en[section]["step"][step_id]
-                self.assertIn("data_description", step)
-                self.assertEqual(
-                    set(step["data_description"].keys()),
-                    set(step["data"].keys()),
+        def assert_non_empty_strings(obj: object, lang: str, path: str = "") -> None:
+            if isinstance(obj, dict):
+                for key, value in obj.items():
+                    next_path = f"{path}.{key}" if path else key
+                    assert_non_empty_strings(value, lang, next_path)
+            else:
+                self.assertIsInstance(obj, str, msg=f"Expected string at {lang}:{path}")
+                self.assertTrue(
+                    obj.strip(), msg=f"Empty translation string at {lang}:{path}"
                 )
-                for desc in step["data_description"].values():
-                    self.assertIsInstance(desc, str)
-                    self.assertTrue(desc.strip())
+
+        for lang, data in translations.items():
+            self.assertEqual(
+                key_tree(en),
+                key_tree(data),
+                msg=f"Key mismatch in {lang}.json",
+            )
+            assert_non_empty_strings(data, lang)
+            for section, steps in (
+                ("config", ("user", "facility", "reauth_confirm")),
+                ("options", ("init",)),
+            ):
+                for step_id in steps:
+                    step = data[section]["step"][step_id]
+                    self.assertIn(
+                        "data_description",
+                        step,
+                        msg=f"Missing data_description in {lang}.json {section}.step.{step_id}",
+                    )
+                    self.assertEqual(
+                        set(step["data_description"].keys()),
+                        set(step["data"].keys()),
+                        msg=f"data_description mismatch in {lang}.json {section}.step.{step_id}",
+                    )
+
         self.assertIn("price_level", en["entity"]["sensor"])
         self.assertEqual(
             set(en["entity"]["sensor"]["price_level"]["state"].keys()),
