@@ -1,0 +1,88 @@
+{
+    "config": {
+        "abort": {
+            "already_configured": "Laite on jo määritetty",
+            "reauth_successful": "Uudelleentodennus onnistui",
+            "wrong_account": "Kirjautuneella Greenely-tilillä ei ole pääsyä määritettyyn käyttöpaikkaan"
+        },
+        "error": {
+            "cannot_connect": "Yhteyden muodostaminen epäonnistui",
+            "invalid_auth": "Virheellinen todennus",
+            "no_facilities": "Tälle Greenely-tilille ei löytynyt käyttöpaikkoja",
+            "unknown": "Odottamaton virhe"
+        },
+        "step": {
+            "facility": {
+                "data": {
+                    "facility_id": "Käyttöpaikka"
+                },
+                "data_description": {
+                    "facility_id": "Greenely-tilisi sähkön käyttöpaikka, jonka tiedot tuodaan."
+                },
+                "description": "Valitse määritettävä Greenely-käyttöpaikka.",
+                "title": "Valitse käyttöpaikka"
+            },
+            "reauth_confirm": {
+                "data": {
+                    "email": "Sähköposti",
+                    "password": "Salasana"
+                },
+                "data_description": {
+                    "email": "Greenely-tilisi sähköpostiosoite.",
+                    "password": "Greenely-tilisi päivitetty salasana."
+                },
+                "description": "Greenely-tunnuksesi eivät ole enää voimassa. Kirjaudu uudelleen sisään jatkaaksesi sähkötietojen tuontia.",
+                "title": "Todenna Greenely Energy uudelleen"
+            },
+            "user": {
+                "data": {
+                    "email": "Sähköposti",
+                    "password": "Salasana"
+                },
+                "data_description": {
+                    "email": "Greenely-tiliisi rekisteröity sähköpostiosoite.",
+                    "password": "Greenely-tilisi salasana."
+                },
+                "description": "Kirjaudu sisään Greenely-tililläsi.",
+                "title": "Greenely Energy"
+            }
+        }
+    },
+    "entity": {
+        "sensor": {
+            "price_level": {
+                "name": "Hintataso",
+                "state": {
+                    "cheap": "Halpa",
+                    "expensive": "Kallis",
+                    "normal": "Normaali",
+                    "very_cheap": "Erittäin halpa",
+                    "very_expensive": "Erittäin kallis"
+                }
+            },
+            "prices": {
+                "name": "Sähkön hinnat"
+            },
+            "yesterday_usage": {
+                "name": "Eilisen kulutus"
+            }
+        }
+    },
+    "options": {
+        "step": {
+            "init": {
+                "data": {
+                    "energy_statistics": "Energianäkymän tilastot",
+                    "prices": "Hinta-anturi",
+                    "statistics_backfill_days": "Tilastojen historiapäivät"
+                },
+                "data_description": {
+                    "energy_statistics": "Tuo tuntikohtainen kulutus ja kustannus Home Assistantin pitkäaikaistilastoihin ja ota käyttöön eilisen kulutuksen anturi.",
+                    "prices": "Luo anturit tuntikohtaiselle pörssihinnalle ja suhteelliselle hintatasolle.",
+                    "statistics_backfill_days": "Ensimmäisen käyttöönoton yhteydessä tuotavan tuntihistorian päivien määrä (1–3650)."
+                },
+                "title": "Greenely Energy -asetukset"
+            }
+        }
+    }
+}
