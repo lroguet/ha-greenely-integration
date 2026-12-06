@@ -5,6 +5,20 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-06
+
+### Added
+- Finnish translations (`fi.json`) and Finland (`FI`) market support in `hacs.json`.
+- Opt-in quarter-hourly (15-minute) spot price and relative price level sensors (`sensor.greenely_energy_quarter_hourly_prices` and `sensor.greenely_energy_quarter_hourly_price_level`), disabled by default, parsed from Greenely's embedded `quarters_prices` payload with zero extra API requests ([#4](https://github.com/lroguet/ha-greenely-integration/issues/4)).
+- `greenely_energy.get_prices` response action (`SupportsResponse.ONLY`, with `CONFIG_SCHEMA` in `__init__.py`) returning DST-safe ISO-8601 `hourly` or `quarter_hourly` price schedules (`previous_day`, `current_day`, `next_day`, or `all`) from the coordinator cache, with translated validation/error messages in English, Swedish, and Finnish.
+- Expanded unit test suite to 61 tests with 100% statement and branch coverage on `prices.py` and `services.py`.
+
+### Changed
+- Replaced the hourly `:00:01` rollover listener with local `:00`, `:15`, `:30`, and `:45` boundary updates to advance cached hourly and quarter-hourly prices without extra cloud polling.
+- Upgraded spot-price parsing and rollover (`prices.py`) to resolve UTC Unix epoch keys into DST-exact `PriceSlot` intervals and prevent stale `previous_day` schedules after multi-day gaps.
+- Added `_unrecorded_attributes` for `current_day`, `next_day`, and `previous_day` on both price sensors to keep daily schedule attributes out of Home Assistant's recorder history.
+- Simplified `README.md` into a concise overview and cleaned up `documentation/dashboards.md` (removed archived `apexcharts-card` examples and documented `greenely_energy.get_prices`).
+
 ## [1.2.0] - 2026-12-04
 
 ### Added
