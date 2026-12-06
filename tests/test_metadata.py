@@ -88,7 +88,54 @@ class TestIntegrationMetadata(unittest.TestCase):
             {"very_cheap", "cheap", "normal", "expensive", "very_expensive"},
         )
         self.assertIn("prices", en["entity"]["sensor"])
+        self.assertIn("quarter_hourly_prices", en["entity"]["sensor"])
+        self.assertIn("quarter_hourly_price_level", en["entity"]["sensor"])
+        self.assertEqual(
+            set(en["entity"]["sensor"]["quarter_hourly_price_level"]["state"].keys()),
+            {"very_cheap", "cheap", "normal", "expensive", "very_expensive"},
+        )
         self.assertIn("yesterday_usage", en["entity"]["sensor"])
+
+        self.assertIn("get_prices", en["services"])
+        self.assertEqual(
+            set(en["services"]["get_prices"]["fields"].keys()),
+            {"config_entry", "resolution", "day"},
+        )
+        self.assertEqual(
+            set(en["selector"]["price_resolution"]["options"].keys()),
+            {"hourly", "quarter_hourly"},
+        )
+        self.assertEqual(
+            set(en["selector"]["price_day"]["options"].keys()),
+            {"previous_day", "current_day", "next_day", "all"},
+        )
+        self.assertEqual(
+            set(en["exceptions"].keys()),
+            {
+                "config_entry_not_found",
+                "config_entry_ambiguous",
+                "prices_disabled",
+                "prices_unavailable",
+                "invalid_resolution",
+                "invalid_day",
+            },
+        )
+
+    def test_services_yaml_matches_translations(self) -> None:
+        services_yaml = (
+            REPO_ROOT / "custom_components" / "greenely_energy" / "services.yaml"
+        )
+        self.assertTrue(services_yaml.exists())
+        text = services_yaml.read_text(encoding="utf-8")
+        for expected in (
+            "get_prices:",
+            "config_entry:",
+            "resolution:",
+            "day:",
+            "translation_key: price_resolution",
+            "translation_key: price_day",
+        ):
+            self.assertIn(expected, text)
 
     def test_brand_assets_exist_with_expected_dimensions(self) -> None:
         brand_dir = REPO_ROOT / "custom_components" / "greenely_energy" / "brand"

@@ -16,8 +16,42 @@ from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from . import GreenelyConfigEntry
 from .coordinator import GreenelyPricesCoordinator, GreenelyStatisticsCoordinator
 from .entity import GreenelyEntity
-from .prices import PRICE_LEVEL_OPTIONS
+from .prices import PRICE_LEVEL_OPTIONS, GreenelyPricesData
 from .statistics import DEFAULT_CURRENCY
+
+PRICE_SCHEDULE_UNRECORDED_ATTRIBUTES = frozenset(
+    {"current_day", "next_day", "previous_day"}
+)
+
+
+def _build_price_schedule_attributes(
+    current_day: list[dict[str, Any]],
+    next_day: list[dict[str, Any]],
+    previous_day: list[dict[str, Any]],
+    current_month: int | None,
+) -> dict[str, Any]:
+    """Build price schedule attributes dict with optional monthly cost."""
+    attrs: dict[str, Any] = {
+        "current_day": current_day,
+        "next_day": next_day,
+        "previous_day": previous_day,
+    }
+    if current_month is not None:
+        attrs["current_month"] = current_month
+    return attrs
+
+
+def _build_price_level_attributes(
+    reference_average: float | None,
+    price_ratio: float | None,
+) -> dict[str, Any]:
+    """Build price level attributes dict omitting None metrics."""
+    attrs: dict[str, Any] = {}
+    if reference_average is not None:
+        attrs["reference_average"] = reference_average
+    if price_ratio is not None:
+        attrs["price_ratio"] = price_ratio
+    return attrs
 
 
 async def async_setup_entry(
@@ -41,18 +75,27 @@ async def async_setup_entry(
         )
 
     if runtime.prices_coordinator is not None:
-        sensors.append(
-            GreenelyPricesSensor(
-                runtime.prices_coordinator,
-                facility_id,
-                currency=currency,
-            )
-        )
-        sensors.append(
-            GreenelyPriceLevelSensor(
-                runtime.prices_coordinator,
-                facility_id,
-            )
+        sensors.extend(
+            [
+                GreenelyPricesSensor(
+                    runtime.prices_coordinator,
+                    facility_id,
+                    currency=currency,
+                ),
+                GreenelyPriceLevelSensor(
+                    runtime.prices_coordinator,
+                    facility_id,
+                ),
+                GreenelyQuarterHourlyPricesSensor(
+                    runtime.prices_coordinator,
+                    facility_id,
+                    currency=currency,
+                ),
+                GreenelyQuarterHourlyPriceLevelSensor(
+                    runtime.prices_coordinator,
+                    facility_id,
+                ),
+            ]
         )
 
     async_add_entities(sensors)
@@ -103,6 +146,7 @@ class GreenelyPricesSensor(
     _attr_translation_key = "prices"
     _attr_icon = "mdi:account-cash"
     _attr_state_class = SensorStateClass.MEASUREMENT
+    _unrecorded_attributes = PRICE_SCHEDULE_UNRECORDED_ATTRIBUTES
 
     def __init__(
         self,
@@ -123,16 +167,15 @@ class GreenelyPricesSensor(
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return price schedule and monthly cost attributes."""
-        if self.coordinator.data is None:
+        data: GreenelyPricesData | None = self.coordinator.data
+        if data is None:
             return {}
-        attrs: dict[str, Any] = {
-            "current_day": self.coordinator.data.current_day,
-            "next_day": self.coordinator.data.next_day,
-            "previous_day": self.coordinator.data.previous_day,
-        }
-        if self.coordinator.data.current_month is not None:
-            attrs["current_month"] = self.coordinator.data.current_month
-        return attrs
+        return _build_price_schedule_attributes(
+            data.current_day,
+            data.next_day,
+            data.previous_day,
+            data.current_month,
+        )
 
 
 class GreenelyPriceLevelSensor(
@@ -164,11 +207,89 @@ class GreenelyPriceLevelSensor(
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return reference baseline average and ratio used for classification."""
-        if self.coordinator.data is None:
+        data: GreenelyPricesData | None = self.coordinator.data
+        if data is None:
             return {}
-        attrs: dict[str, Any] = {}
-        if self.coordinator.data.reference_average is not None:
-            attrs["reference_average"] = self.coordinator.data.reference_average
-        if self.coordinator.data.price_ratio is not None:
-            attrs["price_ratio"] = self.coordinator.data.price_ratio
-        return attrs
+        return _build_price_level_attributes(
+            data.reference_average, data.price_ratio
+        )
+
+
+class GreenelyQuarterHourlyPricesSensor(
+    GreenelyEntity[GreenelyPricesCoordinator], SensorEntity
+):
+    """Opt-in sensor exposing current and upcoming 15-minute spot prices."""
+
+    _attr_translation_key = "quarter_hourly_prices"
+    _attr_icon = "mdi:account-cash"
+    _attr_state_class = SensorStateClass.MEASUREMENT
+    _attr_entity_registry_enabled_default = False
+    _unrecorded_attributes = PRICE_SCHEDULE_UNRECORDED_ATTRIBUTES
+
+    def __init__(
+        self,
+        coordinator: GreenelyPricesCoordinator,
+        facility_id: str,
+        currency: str = DEFAULT_CURRENCY,
+    ) -> None:
+        super().__init__(coordinator, facility_id, "quarter_hourly_prices")
+        self._attr_native_unit_of_measurement = f"{currency}/kWh"
+
+    @property
+    def native_value(self) -> float | None:
+        """Return the current quarter-hour's spot price."""
+        if self.coordinator.data is None:
+            return None
+        return self.coordinator.data.quarter_hourly_current_price
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return quarter-hourly price schedule and monthly cost attributes."""
+        data: GreenelyPricesData | None = self.coordinator.data
+        if data is None:
+            return {}
+        return _build_price_schedule_attributes(
+            data.quarter_hourly_current_day,
+            data.quarter_hourly_next_day,
+            data.quarter_hourly_previous_day,
+            data.current_month,
+        )
+
+
+class GreenelyQuarterHourlyPriceLevelSensor(
+    GreenelyEntity[GreenelyPricesCoordinator], SensorEntity
+):
+    """Opt-in enum sensor classifying the current quarter-hour spot price."""
+
+    _attr_translation_key = "quarter_hourly_price_level"
+    _attr_icon = "mdi:gauge"
+    _attr_device_class = SensorDeviceClass.ENUM
+    _attr_options = list(PRICE_LEVEL_OPTIONS)
+    _attr_state_class = None
+    _attr_native_unit_of_measurement = None
+    _attr_entity_registry_enabled_default = False
+
+    def __init__(
+        self,
+        coordinator: GreenelyPricesCoordinator,
+        facility_id: str,
+    ) -> None:
+        super().__init__(coordinator, facility_id, "quarter_hourly_price_level")
+
+    @property
+    def native_value(self) -> str | None:
+        """Return the current quarter-hour relative price level enum state."""
+        if self.coordinator.data is None:
+            return None
+        return self.coordinator.data.quarter_hourly_price_level
+
+    @property
+    def extra_state_attributes(self) -> dict[str, Any]:
+        """Return quarter-hourly reference baseline average and price ratio."""
+        data: GreenelyPricesData | None = self.coordinator.data
+        if data is None:
+            return {}
+        return _build_price_level_attributes(
+            data.quarter_hourly_reference_average,
+            data.quarter_hourly_price_ratio,
+        )

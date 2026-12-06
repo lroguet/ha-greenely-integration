@@ -1,0 +1,29 @@
+get_prices:
+  fields:
+    config_entry:
+      required: false
+      selector:
+        config_entry:
+          integration: greenely_energy
+    resolution:
+      required: false
+      default: hourly
+      example: quarter_hourly
+      selector:
+        select:
+          options:
+            - hourly
+            - quarter_hourly
+          translation_key: price_resolution
+    day:
+      required: false
+      default: all
+      example: current_day
+      selector:
+        select:
+          options:
+            - previous_day
+            - current_day
+            - next_day
+            - all
+          translation_key: price_day

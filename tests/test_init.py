@@ -25,7 +25,14 @@ sensor_mod = importlib.import_module("custom_components.greenely_energy.sensor")
 
 
 class TestInit(unittest.TestCase):
-    """Tests for async_setup_entry and async_unload_entry."""
+    """Tests for async_setup, async_setup_entry, and async_unload_entry."""
+
+    def test_async_setup_registers_services(self) -> None:
+        hass = HomeAssistant()
+        self.assertEqual(init_mod.CONFIG_SCHEMA, {"config_entry_only": "greenely_energy"})
+        ok = asyncio.run(init_mod.async_setup(hass, {}))
+        self.assertTrue(ok)
+        self.assertTrue(hass.services.has_service("greenely_energy", "get_prices"))
 
     def test_setup_entry_creates_expected_sensors(self) -> None:
         hass = HomeAssistant()
@@ -83,6 +90,10 @@ class TestInit(unittest.TestCase):
             self.assertIsInstance(prices_coord, coord_mod.GreenelyPricesCoordinator)
             self.assertEqual(len(coord._listeners), 1)
             self.assertEqual(len(hass._time_change_listeners), 1)
+            self.assertEqual(
+                hass._time_change_listeners[0][1],
+                {"hour": None, "minute": (0, 15, 30, 45), "second": 1},
+            )
             self.assertIs(coord.config_entry, entry)
             self.assertIs(prices_coord.config_entry, entry)
             self.assertEqual(
@@ -91,7 +102,13 @@ class TestInit(unittest.TestCase):
                     "GreenelyYesterdayUsageSensor",
                     "GreenelyPricesSensor",
                     "GreenelyPriceLevelSensor",
+                    "GreenelyQuarterHourlyPricesSensor",
+                    "GreenelyQuarterHourlyPriceLevelSensor",
                 ],
+            )
+            self.assertEqual(
+                [e.entity_registry_enabled_default for e in added_entities],
+                [True, True, True, False, False],
             )
 
             unloaded = asyncio.run(init_mod.async_unload_entry(hass, entry))

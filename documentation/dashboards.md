@@ -1,93 +1,13 @@
 # Dashboard & Automation Examples
 
-This guide provides ready-to-use Home Assistant dashboard cards and template sensors built on `sensor.greenely_energy_prices`, showing electricity spot prices for **yesterday**, **today**, and **tomorrow** (automatically populated once Greenely publishes day-ahead prices, typically around 13:00–14:00).
+This guide provides ready-to-use Home Assistant dashboard cards, template sensors, and automation examples built on `sensor.greenely_energy_prices`, `sensor.greenely_energy_price_level`, and the `greenely_energy.get_prices` action (automatically populated once Greenely publishes day-ahead prices, typically around 13:00–14:00).
 
 > [!TIP]
 > To paste a full YAML card snippet in Home Assistant, add the card to your dashboard, click **Show code editor** at the bottom-left of the card dialog, and replace the contents. If your price entity has a different entity ID (check **Settings → Devices & Services → Greenely Energy**), replace `sensor.greenely_energy_prices` in the snippets below.
 
 ---
 
-## 1. 72-Hour Spot Price Chart (`apexcharts-card`)
-
-Displays **Yesterday**, **Today**, and **Tomorrow** as color-coded hourly bars on a single 72-hour timeline with a **`Now`** marker and min/max indicators. Tomorrow's section stays blank until Greenely publishes tomorrow's prices and fills in automatically once published.
-
-**Prerequisite:** Install [`apexcharts-card`](https://github.com/RomRider/apexcharts-card) via **Settings → Marketplace** (or HACS).
-
-```yaml
-type: custom:apexcharts-card
-header:
-  show: true
-  title: Electricity Spot Prices
-  show_states: true
-  colorize_states: true
-graph_span: 72h
-span:
-  start: day
-  offset: -1d
-now:
-  show: true
-  label: Now
-yaxis:
-  - decimals: 2
-    apex_config:
-      title:
-        text: SEK/kWh
-apex_config:
-  chart:
-    height: 300
-  tooltip:
-    x:
-      format: ddd HH:mm
-  plotOptions:
-    bar:
-      borderRadius: 2
-      columnWidth: "82%"
-series:
-  - entity: sensor.greenely_energy_prices
-    name: Yesterday
-    type: column
-    color: "#94A3B8"
-    show:
-      in_header: false
-      legend_value: false
-    data_generator: |
-      return (entity.attributes.previous_day || []).map((p) => [
-        new Date(`${p.date}T${p.time}:00`).getTime(),
-        p.price,
-      ]);
-  - entity: sensor.greenely_energy_prices
-    name: Today
-    type: column
-    color: "#009A33"
-    show:
-      in_header: true
-      extremas: true
-      legend_value: false
-    data_generator: |
-      return (entity.attributes.current_day || []).map((p) => [
-        new Date(`${p.date}T${p.time}:00`).getTime(),
-        p.price,
-      ]);
-  - entity: sensor.greenely_energy_prices
-    name: Tomorrow
-    type: column
-    color: "#34D399"
-    show:
-      in_header: false
-      extremas: true
-      legend_value: false
-    data_generator: |
-      return (entity.attributes.next_day || []).map((p) => [
-        new Date(`${p.date}T${p.time}:00`).getTime(),
-        p.price,
-      ]);
-```
-
-*Tip: Click **Yesterday** in the chart legend to toggle it off on the fly, or switch to a 48-hour Today + Tomorrow view by setting `graph_span: 48h`, removing `offset: -1d`, and removing the `Yesterday` series.*
-
----
-
-## 2. Built-in Markdown Card *(No Custom Cards Required)*
+## 1. Built-in Markdown Card *(No Custom Cards Required)*
 
 Works out of the box with Home Assistant's native **Markdown** card. Displays:
 1. Current spot price and current month cost (`current_month`).
@@ -146,7 +66,7 @@ content: |
 
 ---
 
-## 3. Template Sensors for Automations & Gauges *(Optional)*
+## 2. Template Sensors for Automations & Gauges *(Optional)*
 
 Add this snippet to `configuration.yaml` if you want native entities for **Today's Average Price**, **Tomorrow's Average Price**, and a **Cheap Electricity Hour** binary sensor (useful for EV charging, water heaters, dishwashers, or native Home Assistant Tile/Gauge cards):
 
@@ -155,7 +75,7 @@ template:
   - sensor:
       - name: "Greenely Energy Today Average Price"
         unique_id: greenely_energy_today_average_price
-        unit_of_measurement: "SEK/kWh"
+        unit_of_measurement: "SEK/kWh" # or EUR/kWh
         state_class: measurement
         availability: >
           {{ (state_attr('sensor.greenely_energy_prices', 'current_day') or []) | length > 0 }}
@@ -165,7 +85,7 @@ template:
 
       - name: "Greenely Energy Tomorrow Average Price"
         unique_id: greenely_energy_tomorrow_average_price
-        unit_of_measurement: "SEK/kWh"
+        unit_of_measurement: "SEK/kWh" # or EUR/kWh
         state_class: measurement
         availability: >
           {{ (state_attr('sensor.greenely_energy_prices', 'next_day') or []) | length > 0 }}
@@ -188,9 +108,9 @@ template:
 
 ---
 
-## 4. Automation Example (`sensor.greenely_energy_price_level`)
+## 3. Automation Example (`sensor.greenely_energy_price_level`)
 
-Use `sensor.greenely_energy_price_level` to trigger automations during relatively cheap hours (`very_cheap` or `cheap`) without hardcoded SEK thresholds that go stale across seasons:
+Use `sensor.greenely_energy_price_level` to trigger automations during relatively cheap hours (`very_cheap` or `cheap`) without hardcoded price thresholds that go stale across seasons. If you enable `sensor.greenely_energy_quarter_hourly_price_level` under **Settings → Devices & Services → Greenely Energy**, you can swap it in below for 15-minute triggers:
 
 ```yaml
 alias: "Run EV charger during cheap electricity hours"
@@ -205,4 +125,59 @@ actions:
   - action: switch.turn_on
     target:
       entity_id: switch.ev_charger
+```
+
+---
+
+## 4. Querying Spot Prices via Action (`greenely_energy.get_prices`)
+
+Use the `greenely_energy.get_prices` response action in automations, scripts, or trigger-based template sensors to fetch DST-safe ISO-8601 hourly (`hourly`) or 15-minute (`quarter_hourly`) prices from the local cache. The returned `prices` list (`start`, `end`, `price`, `level`) works directly with tools such as `cheapest_energy_hours` and `plotly-graph-card`.
+
+| Parameter | Required | Default | Options / Description |
+| :--- | :---: | :---: | :--- |
+| `config_entry` | No | Auto | Target Greenely Energy config entry (optional when only one entry has prices enabled). |
+| `resolution` | No | `hourly` | `hourly` (60 min) or `quarter_hourly` (15 min). |
+| `day` | No | `all` | `previous_day`, `current_day`, `next_day`, or `all`. |
+
+Example response payload (`resolution: quarter_hourly`):
+
+```json
+{
+  "currency": "SEK",
+  "unit": "SEK/kWh",
+  "resolution": "quarter_hourly",
+  "prices": [
+    {
+      "start": "2026-12-06T00:00:00+01:00",
+      "end": "2026-12-06T00:15:00+01:00",
+      "price": 3.0152,
+      "level": "normal"
+    }
+  ]
+}
+```
+
+```yaml
+alias: "Notify cheapest 15-minute slot today"
+mode: single
+triggers:
+  - trigger: time
+    at: "06:00:00"
+actions:
+  - action: greenely_energy.get_prices
+    data:
+      resolution: quarter_hourly
+      day: current_day
+    response_variable: price_schedule
+  - action: notify.persistent_notification
+    data:
+      title: "Cheapest quarter-hour today ({{ price_schedule.unit }})"
+      message: >
+        {% if price_schedule.prices %}
+          {% set cheapest = price_schedule.prices | sort(attribute='price') | first %}
+          {{ as_datetime(cheapest.start).strftime('%H:%M') }}–{{ as_datetime(cheapest.end).strftime('%H:%M') }}:
+          {{ '%.2f' | format(cheapest.price) }} {{ price_schedule.unit }}
+        {% else %}
+          No prices available yet.
+        {% endif %}
 ```

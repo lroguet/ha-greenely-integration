@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable
+from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 import logging
 from typing import Any
@@ -28,12 +29,12 @@ from .prices import (
     MONTHLY_COST_REFRESH_INTERVAL,
     MONTHLY_COST_REFRESH_TOLERANCE,
     PRICES_UPDATE_INTERVAL,
+    QUARTER_BOUNDARY_MINUTES,
     GreenelyPricesData,
-    compute_price_metrics,
     is_complete_day,
     calculate_monthly_cost,
     compute_next_prices_update_interval,
-    parse_spot_prices,
+    parse_spot_prices_data,
     rollover_prices_data,
 )
 from .statistics import (
@@ -101,18 +102,18 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
         return elapsed >= (MONTHLY_COST_REFRESH_INTERVAL - MONTHLY_COST_REFRESH_TOLERANCE)
 
     @callback
-    def async_register_hour_boundary_listener(self) -> Callable[[], None]:
-        """Register a local :00:01 clock listener to advance cached prices each hour."""
+    def async_register_price_boundary_listener(self) -> Callable[[], None]:
+        """Register a local :00/:15/:30/:45 clock listener to advance cached prices."""
         return async_track_time_change(
             self.hass,
-            self._handle_hour_boundary,
-            minute=0,
+            self._handle_price_boundary,
+            minute=QUARTER_BOUNDARY_MINUTES,
             second=1,
         )
 
     @callback
-    def _handle_hour_boundary(self, _now: datetime) -> None:
-        """Update entities at the top of each hour from cached daily schedules."""
+    def _handle_price_boundary(self, _now: datetime) -> None:
+        """Update entities at each quarter-hour boundary from cached daily schedules."""
         if self.data is None:
             return
         now_local = dt_util.now(dt_util.get_default_time_zone())
@@ -156,37 +157,19 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
                         _LOGGER.warning(
                             "Failed to fetch Greenely spot price data; retaining cached schedule for today"
                         )
-                        current_price = rolled_fallback.current_price
-                        todays_data = rolled_fallback.current_day
-                        tomorrows_data = rolled_fallback.next_day
-                        yesterdays_data = rolled_fallback.previous_day
-                        reference_average = rolled_fallback.reference_average
-                        price_level = rolled_fallback.price_level
-                        price_ratio = rolled_fallback.price_ratio
+                        prices_data = rolled_fallback
                         spot_fetch_failed = True
                     elif spot_err is not None:
                         raise spot_err
                     else:
                         raise UpdateFailed("Failed to fetch Greenely spot price data")
                 else:
-                    current_price, todays_data, tomorrows_data, yesterdays_data = (
-                        parse_spot_prices(spot_price_data, now_local)
-                    )
-                    reference_average, price_level, price_ratio = compute_price_metrics(
-                        current_price, todays_data
-                    )
-                    if is_complete_day(todays_data, today_local):
+                    prices_data = parse_spot_prices_data(spot_price_data, now_local)
+                    if is_complete_day(prices_data.current_day, today_local):
                         self._last_spot_price_date = today_local
             else:
                 assert self.data is not None
-                rolled, _ = rollover_prices_data(self.data, now_local)
-                current_price = rolled.current_price
-                todays_data = rolled.current_day
-                tomorrows_data = rolled.next_day
-                yesterdays_data = rolled.previous_day
-                reference_average = rolled.reference_average
-                price_level = rolled.price_level
-                price_ratio = rolled.price_ratio
+                prices_data, _ = rollover_prices_data(self.data, now_local)
 
             if self._should_fetch_monthly_cost(now_utc):
                 monthly_data = await self.hass.async_add_executor_job(
@@ -218,22 +201,13 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
         else:
             self.update_interval = compute_next_prices_update_interval(
                 now_local,
-                has_current_day=is_complete_day(todays_data, today_local),
+                has_current_day=is_complete_day(prices_data.current_day, today_local),
                 has_next_day=is_complete_day(
-                    tomorrows_data, today_local + timedelta(days=1)
+                    prices_data.next_day, today_local + timedelta(days=1)
                 ),
             )
 
-        return GreenelyPricesData(
-            current_price=current_price,
-            current_day=todays_data,
-            next_day=tomorrows_data,
-            previous_day=yesterdays_data,
-            current_month=current_month,
-            price_level=price_level,
-            reference_average=reference_average,
-            price_ratio=price_ratio,
-        )
+        return replace(prices_data, current_month=current_month)
 
 
 class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData]):

@@ -63,9 +63,42 @@
             "prices": {
                 "name": "Prices"
             },
+            "quarter_hourly_price_level": {
+                "name": "Quarter-hourly price level",
+                "state": {
+                    "cheap": "Cheap",
+                    "expensive": "Expensive",
+                    "normal": "Normal",
+                    "very_cheap": "Very cheap",
+                    "very_expensive": "Very expensive"
+                }
+            },
+            "quarter_hourly_prices": {
+                "name": "Quarter-hourly prices"
+            },
             "yesterday_usage": {
                 "name": "Yesterday usage"
             }
+        }
+    },
+    "exceptions": {
+        "config_entry_ambiguous": {
+            "message": "Multiple Greenely Energy entries have prices enabled; specify a config_entry."
+        },
+        "config_entry_not_found": {
+            "message": "Greenely Energy config entry {entry_id} was not found or is not loaded."
+        },
+        "invalid_day": {
+            "message": "Unsupported day filter '{day}'. Choose previous_day, current_day, next_day, or all."
+        },
+        "invalid_resolution": {
+            "message": "Unsupported price resolution '{resolution}'. Choose hourly or quarter_hourly."
+        },
+        "prices_disabled": {
+            "message": "Spot price tracking is disabled for this Greenely Energy config entry."
+        },
+        "prices_unavailable": {
+            "message": "Spot price data is not available yet for this Greenely Energy config entry."
         }
     },
     "options": {
@@ -78,11 +111,47 @@
                 },
                 "data_description": {
                     "energy_statistics": "Import hourly consumption and cost into Home Assistant Long-Term Statistics and enable the yesterday usage sensor.",
-                    "prices": "Create hourly spot price and relative price level sensors.",
+                    "prices": "Create hourly and quarter-hourly spot price and relative price level sensors.",
                     "statistics_backfill_days": "Number of days of hourly history to import on first setup (1–3650)."
                 },
                 "title": "Greenely Energy Options"
             }
+        }
+    },
+    "selector": {
+        "price_day": {
+            "options": {
+                "all": "All available days",
+                "current_day": "Today",
+                "next_day": "Tomorrow",
+                "previous_day": "Yesterday"
+            }
+        },
+        "price_resolution": {
+            "options": {
+                "hourly": "Hourly (60 min)",
+                "quarter_hourly": "Quarter-hourly (15 min)"
+            }
+        }
+    },
+    "services": {
+        "get_prices": {
+            "description": "Retrieve cached hourly or quarter-hourly spot prices from Greenely Energy.",
+            "fields": {
+                "config_entry": {
+                    "description": "Greenely Energy config entry to query (optional when only one entry has prices enabled).",
+                    "name": "Config entry"
+                },
+                "day": {
+                    "description": "Which day schedule(s) to include in the response.",
+                    "name": "Day"
+                },
+                "resolution": {
+                    "description": "Price time interval resolution to return.",
+                    "name": "Resolution"
+                }
+            },
+            "name": "Get spot prices"
         }
     }
 }

@@ -63,9 +63,42 @@
             "prices": {
                 "name": "Elpriser"
             },
+            "quarter_hourly_price_level": {
+                "name": "Kvartsprisnivå",
+                "state": {
+                    "cheap": "Billigt",
+                    "expensive": "Dyrt",
+                    "normal": "Normalt",
+                    "very_cheap": "Mycket billigt",
+                    "very_expensive": "Mycket dyrt"
+                }
+            },
+            "quarter_hourly_prices": {
+                "name": "Kvartspriser"
+            },
             "yesterday_usage": {
                 "name": "Gårdagens förbrukning"
             }
+        }
+    },
+    "exceptions": {
+        "config_entry_ambiguous": {
+            "message": "Flera Greenely Energy-konfigurationer har elpriser aktiverade; ange en config_entry."
+        },
+        "config_entry_not_found": {
+            "message": "Greenely Energy-konfigurationen {entry_id} hittades inte eller är inte laddad."
+        },
+        "invalid_day": {
+            "message": "Ogiltigt dagfilter '{day}'. Välj previous_day, current_day, next_day eller all."
+        },
+        "invalid_resolution": {
+            "message": "Ogiltig prisupplösning '{resolution}'. Välj hourly eller quarter_hourly."
+        },
+        "prices_disabled": {
+            "message": "Spotpriser är inaktiverade för denna Greenely Energy-konfiguration."
+        },
+        "prices_unavailable": {
+            "message": "Spotprisdata är inte tillgänglig ännu för denna Greenely Energy-konfiguration."
         }
     },
     "options": {
@@ -78,11 +111,47 @@
                 },
                 "data_description": {
                     "energy_statistics": "Importera timförbrukning och kostnad till Home Assistants långtidsstatistik och aktivera sensorn för gårdagens förbrukning.",
-                    "prices": "Skapa sensorer för timvisa elpriser och relativ prisnivå.",
+                    "prices": "Skapa sensorer för timvisa och kvartsvisa elpriser samt relativ prisnivå.",
                     "statistics_backfill_days": "Antal dagar av timhistorik att importera vid första installationen (1–3650)."
                 },
                 "title": "Greenely Energy-inställningar"
             }
+        }
+    },
+    "selector": {
+        "price_day": {
+            "options": {
+                "all": "Alla tillgängliga dagar",
+                "current_day": "I dag",
+                "next_day": "I morgon",
+                "previous_day": "I går"
+            }
+        },
+        "price_resolution": {
+            "options": {
+                "hourly": "Timvis (60 min)",
+                "quarter_hourly": "Kvartsvis (15 min)"
+            }
+        }
+    },
+    "services": {
+        "get_prices": {
+            "description": "Hämta cachade tim- eller kvartsvisa spotpriser från Greenely Energy.",
+            "fields": {
+                "config_entry": {
+                    "description": "Greenely Energy-konfiguration att hämta från (valfri om endast en konfiguration har priser aktiverade).",
+                    "name": "Konfiguration"
+                },
+                "day": {
+                    "description": "Vilka dagars prisschema som ska inkluderas i svaret.",
+                    "name": "Dag"
+                },
+                "resolution": {
+                    "description": "Tidsupplösning för priserna som ska returneras.",
+                    "name": "Upplösning"
+                }
+            },
+            "name": "Hämta spotpriser"
         }
     }
 }

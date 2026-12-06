@@ -63,9 +63,42 @@
             "prices": {
                 "name": "Sähkön hinnat"
             },
+            "quarter_hourly_price_level": {
+                "name": "Varttihintataso",
+                "state": {
+                    "cheap": "Halpa",
+                    "expensive": "Kallis",
+                    "normal": "Normaali",
+                    "very_cheap": "Erittäin halpa",
+                    "very_expensive": "Erittäin kallis"
+                }
+            },
+            "quarter_hourly_prices": {
+                "name": "Varttihinnat"
+            },
             "yesterday_usage": {
                 "name": "Eilisen kulutus"
             }
+        }
+    },
+    "exceptions": {
+        "config_entry_ambiguous": {
+            "message": "Useammassa Greenely Energy -määrityksessä on hinnat käytössä; määritä config_entry."
+        },
+        "config_entry_not_found": {
+            "message": "Greenely Energy -määritystä {entry_id} ei löytynyt tai se ei ole ladattu."
+        },
+        "invalid_day": {
+            "message": "Tuntematon päiväsuodatin '{day}'. Valitse previous_day, current_day, next_day tai all."
+        },
+        "invalid_resolution": {
+            "message": "Tuntematon hintatarkkuus '{resolution}'. Valitse hourly tai quarter_hourly."
+        },
+        "prices_disabled": {
+            "message": "Pörssihintojen seuranta on poistettu käytöstä tässä Greenely Energy -määrityksessä."
+        },
+        "prices_unavailable": {
+            "message": "Pörssihintatietoja ei ole vielä saatavilla tälle Greenely Energy -määritykselle."
         }
     },
     "options": {
@@ -78,11 +111,47 @@
                 },
                 "data_description": {
                     "energy_statistics": "Tuo tuntikohtainen kulutus ja kustannus Home Assistantin pitkäaikaistilastoihin ja ota käyttöön eilisen kulutuksen anturi.",
-                    "prices": "Luo anturit tuntikohtaiselle pörssihinnalle ja suhteelliselle hintatasolle.",
+                    "prices": "Luo anturit tuntikohtaiselle ja varttikohtaiselle pörssihinnalle sekä suhteelliselle hintatasolle.",
                     "statistics_backfill_days": "Ensimmäisen käyttöönoton yhteydessä tuotavan tuntihistorian päivien määrä (1–3650)."
                 },
                 "title": "Greenely Energy -asetukset"
             }
+        }
+    },
+    "selector": {
+        "price_day": {
+            "options": {
+                "all": "Kaikki saatavilla olevat päivät",
+                "current_day": "Tänään",
+                "next_day": "Huomenna",
+                "previous_day": "Eilen"
+            }
+        },
+        "price_resolution": {
+            "options": {
+                "hourly": "Tuntikohtainen (60 min)",
+                "quarter_hourly": "Varttikohtainen (15 min)"
+            }
+        }
+    },
+    "services": {
+        "get_prices": {
+            "description": "Nouda välimuistissa olevat tunti- tai varttikohtaiset pörssihinnat Greenely Energystä.",
+            "fields": {
+                "config_entry": {
+                    "description": "Haettava Greenely Energy -määritys (valinnainen, kun vain yhdessä määrityksessä on hinnat käytössä).",
+                    "name": "Määritys"
+                },
+                "day": {
+                    "description": "Mitkä päivien hintataulukot sisällytetään vastaukseen.",
+                    "name": "Päivä"
+                },
+                "resolution": {
+                    "description": "Palautettavien hintojen aikavälin tarkkuus.",
+                    "name": "Tarkkuus"
+                }
+            },
+            "name": "Hae pörssihinnat"
         }
     }
 }

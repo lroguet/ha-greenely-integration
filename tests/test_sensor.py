@@ -57,6 +57,11 @@ class TestSensors(unittest.TestCase):
         self.assertTrue(sensor.has_entity_name)
         self.assertEqual(sensor.translation_key, "prices")
         self.assertEqual(sensor.unique_id, "123_prices")
+        self.assertTrue(sensor.entity_registry_enabled_default)
+        self.assertEqual(
+            sensor._unrecorded_attributes,
+            frozenset({"current_day", "next_day", "previous_day"}),
+        )
         self.assertEqual(sensor.state_class, "measurement")
         self.assertEqual(sensor.native_unit_of_measurement, "SEK/kWh")
         self.assertIsNone(sensor.native_value)
@@ -118,6 +123,114 @@ class TestSensors(unittest.TestCase):
         )
         self.assertEqual(sensor.native_value, "very_expensive")
         self.assertEqual(sensor.extra_state_attributes, {"reference_average": -0.2})
+
+    def test_quarter_hourly_prices_sensor_attributes_and_defaults(self) -> None:
+        coord = MagicMock()
+        coord.data = None
+        sensor = sensor_mod.GreenelyQuarterHourlyPricesSensor(
+            coord, "123", currency="EUR"
+        )
+        self.assertIsInstance(sensor, entity_mod.GreenelyEntity)
+        self.assertTrue(sensor.has_entity_name)
+        self.assertFalse(sensor.entity_registry_enabled_default)
+        self.assertEqual(sensor.translation_key, "quarter_hourly_prices")
+        self.assertEqual(sensor.unique_id, "123_quarter_hourly_prices")
+        self.assertEqual(sensor.state_class, "measurement")
+        self.assertEqual(sensor.native_unit_of_measurement, "EUR/kWh")
+        self.assertEqual(
+            sensor._unrecorded_attributes,
+            frozenset({"current_day", "next_day", "previous_day"}),
+        )
+        self.assertIsNone(sensor.native_value)
+        self.assertEqual(sensor.extra_state_attributes, {})
+
+        coord.data = prices_mod.GreenelyPricesData(
+            quarter_hourly_current_price=1.15,
+            quarter_hourly_current_day=[
+                {"date": "2026-11-29", "time": "10:15", "price": 1.15, "level": "normal"}
+            ],
+            quarter_hourly_next_day=[],
+            quarter_hourly_previous_day=[
+                {"date": "2026-11-28", "time": "23:45", "price": 0.85, "level": "cheap"}
+            ],
+            current_month=240,
+        )
+        self.assertEqual(sensor.native_value, 1.15)
+        self.assertEqual(
+            sensor.extra_state_attributes,
+            {
+                "current_day": [
+                    {
+                        "date": "2026-11-29",
+                        "time": "10:15",
+                        "price": 1.15,
+                        "level": "normal",
+                    }
+                ],
+                "next_day": [],
+                "previous_day": [
+                    {
+                        "date": "2026-11-28",
+                        "time": "23:45",
+                        "price": 0.85,
+                        "level": "cheap",
+                    }
+                ],
+                "current_month": 240,
+            },
+        )
+
+        # Absent quarter data & None current_month -> native_value None, no current_month key
+        coord.data = prices_mod.GreenelyPricesData(current_price=1.25)
+        self.assertIsNone(sensor.native_value)
+        self.assertEqual(
+            sensor.extra_state_attributes,
+            {"current_day": [], "next_day": [], "previous_day": []},
+        )
+
+    def test_quarter_hourly_price_level_sensor_enum_and_defaults(self) -> None:
+        coord = MagicMock()
+        coord.data = None
+        sensor = sensor_mod.GreenelyQuarterHourlyPriceLevelSensor(coord, "123")
+        self.assertIsInstance(sensor, entity_mod.GreenelyEntity)
+        self.assertTrue(sensor.has_entity_name)
+        self.assertFalse(sensor.entity_registry_enabled_default)
+        self.assertEqual(sensor.translation_key, "quarter_hourly_price_level")
+        self.assertEqual(sensor.unique_id, "123_quarter_hourly_price_level")
+        self.assertEqual(sensor.device_class, "enum")
+        self.assertEqual(
+            sensor.options,
+            ["very_cheap", "cheap", "normal", "expensive", "very_expensive"],
+        )
+        self.assertIsNone(sensor.state_class)
+        self.assertIsNone(sensor.native_unit_of_measurement)
+        self.assertIsNone(sensor.native_value)
+        self.assertEqual(sensor.extra_state_attributes, {})
+
+        coord.data = prices_mod.GreenelyPricesData(
+            quarter_hourly_current_price=0.9,
+            quarter_hourly_price_level="cheap",
+            quarter_hourly_reference_average=1.2,
+            quarter_hourly_price_ratio=0.75,
+        )
+        self.assertEqual(sensor.native_value, "cheap")
+        self.assertEqual(
+            sensor.extra_state_attributes,
+            {"reference_average": 1.2, "price_ratio": 0.75},
+        )
+
+        coord.data = prices_mod.GreenelyPricesData(
+            quarter_hourly_current_price=0.1,
+            quarter_hourly_price_level="very_expensive",
+            quarter_hourly_reference_average=-0.2,
+            quarter_hourly_price_ratio=None,
+        )
+        self.assertEqual(sensor.native_value, "very_expensive")
+        self.assertEqual(sensor.extra_state_attributes, {"reference_average": -0.2})
+
+        coord.data = prices_mod.GreenelyPricesData()
+        self.assertIsNone(sensor.native_value)
+        self.assertEqual(sensor.extra_state_attributes, {})
 
 
 if __name__ == "__main__":

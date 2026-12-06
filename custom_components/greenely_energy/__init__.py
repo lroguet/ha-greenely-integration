@@ -8,16 +8,20 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
+from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers.typing import ConfigType
 
 from .api import GreenelyApi, GreenelyAuthError, GreenelyConnectionError
 from .const import (
     DEFAULT_STATISTICS_BACKFILL_DAYS,
+    DOMAIN,
     GREENELY_ENERGY_STATISTICS,
     GREENELY_FACILITY_ID,
     GREENELY_PRICES,
     GREENELY_STATISTICS_BACKFILL_DAYS,
 )
 from .coordinator import GreenelyPricesCoordinator, GreenelyStatisticsCoordinator
+from .services import async_setup_services
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
 
@@ -33,6 +37,15 @@ class GreenelyData:
     facility_id: str
     statistics_coordinator: GreenelyStatisticsCoordinator | None = None
     prices_coordinator: GreenelyPricesCoordinator | None = None
+
+
+CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
+
+
+async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
+    """Set up the Greenely Energy integration."""
+    async_setup_services(hass)
+    return True
 
 
 async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> bool:
@@ -106,7 +119,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
         entry.async_on_unload(statistics_coordinator.async_add_listener(lambda: None))
     if prices_coordinator is not None:
         entry.async_on_unload(
-            prices_coordinator.async_register_hour_boundary_listener()
+            prices_coordinator.async_register_price_boundary_listener()
         )
 
     entry.runtime_data = GreenelyData(

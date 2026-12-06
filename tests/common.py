@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-from enum import IntEnum
+from enum import Enum, IntEnum
 from pathlib import Path
 import sys
 import types
@@ -70,11 +70,76 @@ def install_ha_stubs() -> None:
     # homeassistant.core
     core_mod = types.ModuleType("homeassistant.core")
 
+    class SupportsResponse(str, Enum):
+        NONE = "none"
+        OPTIONAL = "optional"
+        ONLY = "only"
+
+    class ServiceCall:
+        def __init__(
+            self, domain: str = "", service: str = "", data: dict | None = None
+        ) -> None:
+            self.domain = domain
+            self.service = service
+            self.data = dict(data or {})
+
+    class _FakeServiceRegistry:
+        def __init__(self) -> None:
+            self._services: dict[tuple[str, str], tuple] = {}
+
+        def async_register(
+            self,
+            domain: str,
+            service: str,
+            service_func,
+            schema=None,
+            supports_response: SupportsResponse = SupportsResponse.NONE,
+        ) -> None:
+            self._services[(domain, service)] = (
+                service_func,
+                schema,
+                supports_response,
+            )
+
+        def has_service(self, domain: str, service: str) -> bool:
+            return (domain, service) in self._services
+
+        async def async_call(
+            self,
+            domain: str,
+            service: str,
+            service_data: dict | None = None,
+            *,
+            blocking: bool = False,
+            return_response: bool = False,
+        ):
+            service_func, _schema, _supports = self._services[(domain, service)]
+            call = ServiceCall(domain, service, service_data)
+            return await service_func(call)
+
+    class _FakeConfigEntries:
+        def __init__(self) -> None:
+            self._entries: dict[str, object] = {}
+
+        def async_entries(self, domain: str | None = None) -> list:
+            if domain is None:
+                return list(self._entries.values())
+            return [
+                entry
+                for entry in self._entries.values()
+                if getattr(entry, "domain", None) == domain
+            ]
+
+        def async_get_entry(self, entry_id: str):
+            return self._entries.get(entry_id)
+
     class HomeAssistant:
         config = types.SimpleNamespace(currency="SEK")
 
         def __init__(self):
             self._time_change_listeners = []
+            self.services = _FakeServiceRegistry()
+            self.config_entries = _FakeConfigEntries()
 
         async def async_add_executor_job(self, func, *args):
             return func(*args)
@@ -88,7 +153,9 @@ def install_ha_stubs() -> None:
                 return None
 
     core_mod.HomeAssistant = HomeAssistant  # type: ignore[attr-defined]
-    core_mod.ServiceCall = object  # type: ignore[attr-defined]
+    core_mod.ServiceCall = ServiceCall  # type: ignore[attr-defined]
+    core_mod.ServiceResponse = dict  # type: ignore[attr-defined]
+    core_mod.SupportsResponse = SupportsResponse  # type: ignore[attr-defined]
     core_mod.callback = lambda fn: fn  # type: ignore[attr-defined]
     sys.modules["homeassistant.core"] = core_mod
 
@@ -105,6 +172,10 @@ def install_ha_stubs() -> None:
 
     # homeassistant.config_entries
     ce_mod = types.ModuleType("homeassistant.config_entries")
+
+    class ConfigEntryState(str, Enum):
+        LOADED = "loaded"
+        NOT_LOADED = "not_loaded"
 
     class ConfigEntry:
         def __class_getitem__(cls, _item):
@@ -181,6 +252,7 @@ def install_ha_stubs() -> None:
             return {"type": "create_entry", "title": title, "data": data}
 
     ce_mod.ConfigEntry = ConfigEntry  # type: ignore[attr-defined]
+    ce_mod.ConfigEntryState = ConfigEntryState  # type: ignore[attr-defined]
     ce_mod.ConfigFlow = ConfigFlow  # type: ignore[attr-defined]
     ce_mod.ConfigFlowResult = dict  # type: ignore[attr-defined]
     ce_mod.OptionsFlow = OptionsFlow  # type: ignore[attr-defined]
@@ -190,6 +262,19 @@ def install_ha_stubs() -> None:
     exc_mod = types.ModuleType("homeassistant.exceptions")
 
     class HomeAssistantError(Exception):
+        def __init__(
+            self,
+            *args,
+            translation_domain: str | None = None,
+            translation_key: str | None = None,
+            translation_placeholders: dict | None = None,
+        ) -> None:
+            super().__init__(*args or ([translation_key] if translation_key else []))
+            self.translation_domain = translation_domain
+            self.translation_key = translation_key
+            self.translation_placeholders = translation_placeholders
+
+    class ServiceValidationError(HomeAssistantError):
         pass
 
     class ConfigEntryNotReady(HomeAssistantError):
@@ -199,6 +284,7 @@ def install_ha_stubs() -> None:
         pass
 
     exc_mod.HomeAssistantError = HomeAssistantError  # type: ignore[attr-defined]
+    exc_mod.ServiceValidationError = ServiceValidationError  # type: ignore[attr-defined]
     exc_mod.ConfigEntryNotReady = ConfigEntryNotReady  # type: ignore[attr-defined]
     exc_mod.ConfigEntryAuthFailed = ConfigEntryAuthFailed  # type: ignore[attr-defined]
     sys.modules["homeassistant.exceptions"] = exc_mod
@@ -341,6 +427,12 @@ def install_ha_stubs() -> None:
         _attr_state_class = None
         _attr_native_value = None
         _attr_device_info = None
+        _attr_entity_registry_enabled_default = True
+        _unrecorded_attributes = frozenset()
+
+        @property
+        def entity_registry_enabled_default(self):
+            return self._attr_entity_registry_enabled_default
 
         @property
         def name(self):
@@ -417,6 +509,15 @@ def install_ha_stubs() -> None:
 
     event_mod.async_track_time_change = async_track_time_change  # type: ignore[attr-defined]
     sys.modules["homeassistant.helpers.event"] = event_mod
+
+    typing_mod = types.ModuleType("homeassistant.helpers.typing")
+    typing_mod.ConfigType = dict  # type: ignore[attr-defined]
+    sys.modules["homeassistant.helpers.typing"] = typing_mod
+
+    cv_mod = types.ModuleType("homeassistant.helpers.config_validation")
+    cv_mod.config_entry_only_config_schema = lambda domain: {"config_entry_only": domain}  # type: ignore[attr-defined]
+    sys.modules["homeassistant.helpers.config_validation"] = cv_mod
+    sys.modules["homeassistant.helpers"].config_validation = cv_mod  # type: ignore[attr-defined]
 
     # homeassistant.helpers.selector
     sel_mod = types.ModuleType("homeassistant.helpers.selector")

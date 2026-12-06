@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import date, datetime, timedelta
+from datetime import UTC, date, datetime, timedelta
 import importlib
 from typing import Any
 import unittest
@@ -33,6 +33,7 @@ def _make_day_spot_payload(
     step: int = 0,
     key_offset: int = 0,
     overrides: dict[int, int] | None = None,
+    include_quarters: bool = False,
 ) -> dict[str, dict[str, Any]]:
     """Build hourly Greenely spot-price items for tests."""
     items: dict[str, dict[str, Any]] = {}
@@ -43,10 +44,61 @@ def _make_day_spot_payload(
             if overrides and hour in overrides
             else base_price + hour * step
         )
-        items[str(key_offset + hour)] = {
+        item: dict[str, Any] = {
             "localtime": f"{day_str} {hour:02d}:00",
             "price": price,
         }
+        if include_quarters:
+            item["quarters_prices"] = {
+                "quarter1": price - 2000,
+                "quarter2": price - 1000,
+                "quarter3": price + 1000,
+                "quarter4": price + 2000,
+            }
+        items[str(key_offset + hour)] = item
+    return items
+
+
+def _make_epoch_day_spot_payload(
+    day: date,
+    *,
+    tz: Any = STOCKHOLM,
+    base_price: int = 100000,
+    step: int = 1000,
+    include_quarters: bool = True,
+) -> dict[str, dict[str, Any]]:
+    """Build Greenely spot-price items keyed by UTC Unix epoch across a local day (DST-aware)."""
+    start_local = datetime(day.year, day.month, day.day, 0, 0, tzinfo=tz)
+    next_local = datetime(
+        (day + timedelta(days=1)).year,
+        (day + timedelta(days=1)).month,
+        (day + timedelta(days=1)).day,
+        0,
+        0,
+        tzinfo=tz,
+    )
+    start_utc = start_local.astimezone(UTC)
+    end_utc = next_local.astimezone(UTC)
+    items: dict[str, dict[str, Any]] = {}
+    cur_utc = start_utc
+    idx = 0
+    while cur_utc < end_utc:
+        local_dt = cur_utc.astimezone(tz)
+        price = base_price + idx * step
+        item: dict[str, Any] = {
+            "localtime": local_dt.strftime("%Y-%m-%d %H:%M"),
+            "price": price,
+        }
+        if include_quarters:
+            item["quarters_prices"] = {
+                "quarter1": price + 100,
+                "quarter2": price + 200,
+                "quarter3": price + 300,
+                "quarter4": price + 400,
+            }
+        items[str(int(cur_utc.timestamp()))] = item
+        cur_utc += timedelta(hours=1)
+        idx += 1
     return items
 
 
@@ -188,73 +240,130 @@ class TestPricesCoordinator(unittest.TestCase):
             timedelta(hours=1),
         )
 
-    def test_rollover_prices_data_and_hour_boundary_listener(self) -> None:
+    def test_rollover_prices_data_and_price_boundary_listener(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
         api.get_spot_price.return_value = {
             "data": {
-                "0": {"localtime": "2026-11-29 10:00", "price": 100000},
-                "1": {"localtime": "2026-11-29 11:00", "price": 140000},
-                "2": {"localtime": "2026-11-30 00:00", "price": 60000},
+                "0": {
+                    "localtime": "2026-11-29 10:00",
+                    "price": 100000,
+                    "quarters_prices": {
+                        "quarter1": 90000,
+                        "quarter2": 100000,
+                        "quarter3": 110000,
+                        "quarter4": 120000,
+                    },
+                },
+                "1": {
+                    "localtime": "2026-11-29 11:00",
+                    "price": 140000,
+                    "quarters_prices": {
+                        "quarter1": 130000,
+                        "quarter2": 140000,
+                        "quarter3": 150000,
+                        "quarter4": 160000,
+                    },
+                },
+                "2": {
+                    "localtime": "2026-11-30 00:00",
+                    "price": 60000,
+                    "quarters_prices": {
+                        "quarter1": 55000,
+                        "quarter2": 60000,
+                        "quarter3": 65000,
+                        "quarter4": 70000,
+                    },
+                },
             }
         }
         api.get_monthly_cost.return_value = {"0": {"cost": 5000000}}
         coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
 
+        # Safe no-op when data is None
+        coord._handle_price_boundary(datetime(2026, 11, 29, 10, 0, 1, tzinfo=STOCKHOLM))
+
         listener_calls: list[int] = []
         coord.async_add_listener(lambda: listener_calls.append(1))
-        unsub = coord.async_register_hour_boundary_listener()
+        unsub = coord.async_register_price_boundary_listener()
         self.assertEqual(len(hass._time_change_listeners), 1)
         self.assertEqual(
             hass._time_change_listeners[0][1],
-            {"hour": None, "minute": 0, "second": 1},
+            {"hour": None, "minute": (0, 15, 30, 45), "second": 1},
         )
 
-        # Initial fetch at 10:15
+        # Initial fetch at 10:05
         with patch.object(
             coord_mod.dt_util,
             "now",
-            return_value=datetime(2026, 11, 29, 10, 15, tzinfo=STOCKHOLM),
+            return_value=datetime(2026, 11, 29, 10, 5, tzinfo=STOCKHOLM),
         ):
             asyncio.run(coord.async_refresh())
         self.assertEqual(coord.data.current_price, 1.0)
+        self.assertEqual(coord.data.quarter_hourly_current_price, 0.9)
         api.get_spot_price.reset_mock()
         api.get_monthly_cost.reset_mock()
 
-        # At 11:00:01 -> local rollover updates price/level with 0 API calls
+        # At 10:15:01, 10:30:01, 10:45:01 -> quarter-hourly advances with 0 API calls; hourly stays 1.0
+        for minute, expected_q in ((15, 1.0), (30, 1.1), (45, 1.2)):
+            boundary_dt = datetime(2026, 11, 29, 10, minute, 1, tzinfo=STOCKHOLM)
+            with patch.object(coord_mod.dt_util, "now", return_value=boundary_dt):
+                coord._handle_price_boundary(boundary_dt)
+            api.get_spot_price.assert_not_called()
+            api.get_monthly_cost.assert_not_called()
+            self.assertEqual(coord.data.current_price, 1.0)
+            self.assertEqual(coord.data.quarter_hourly_current_price, expected_q)
+        self.assertEqual(len(listener_calls), 3)
+
+        # At 11:00:01 -> local rollover updates both hourly & quarter-hourly with 0 API calls
         with patch.object(
             coord_mod.dt_util,
             "now",
             return_value=datetime(2026, 11, 29, 11, 0, 1, tzinfo=STOCKHOLM),
         ):
-            coord._handle_hour_boundary(datetime(2026, 11, 29, 11, 0, 1, tzinfo=STOCKHOLM))
+            coord._handle_price_boundary(datetime(2026, 11, 29, 11, 0, 1, tzinfo=STOCKHOLM))
         api.get_spot_price.assert_not_called()
         api.get_monthly_cost.assert_not_called()
         self.assertEqual(coord.data.current_price, 1.4)
+        self.assertEqual(coord.data.quarter_hourly_current_price, 1.3)
         # Avg of [1.0, 1.4] is 1.2 -> 1.4 / 1.2 = 1.1667 (>= 1.15 -> expensive)
         self.assertEqual(coord.data.price_level, "expensive")
-        self.assertEqual(len(listener_calls), 1)
+        self.assertEqual(len(listener_calls), 4)
 
-        # At midnight 00:00:01 -> rotates next_day -> current_day -> previous_day
+        # At midnight 00:00:01 -> rotates next_day -> current_day -> previous_day for both
         with patch.object(
             coord_mod.dt_util,
             "now",
             return_value=datetime(2026, 11, 30, 0, 0, 1, tzinfo=STOCKHOLM),
         ):
-            coord._handle_hour_boundary(datetime(2026, 11, 30, 0, 0, 1, tzinfo=STOCKHOLM))
+            coord._handle_price_boundary(datetime(2026, 11, 30, 0, 0, 1, tzinfo=STOCKHOLM))
         self.assertEqual(coord.data.current_price, 0.6)
+        self.assertEqual(coord.data.quarter_hourly_current_price, 0.55)
         self.assertEqual(coord.data.current_day[0]["date"], "2026-11-30")
         self.assertEqual(coord.data.previous_day[0]["date"], "2026-11-29")
         self.assertEqual(coord.data.next_day, [])
+        self.assertEqual(coord.data.quarter_hourly_current_day[0]["date"], "2026-11-30")
+        self.assertEqual(coord.data.quarter_hourly_previous_day[0]["date"], "2026-11-29")
+        self.assertEqual(coord.data.quarter_hourly_next_day, [])
 
-        # Missing next day after midnight sets needs_refresh=True
-        rolled_stale, needs_refresh = prices_mod.rollover_prices_data(
-            coord.data,
-            datetime(2026, 12, 1, 0, 0, 1, tzinfo=STOCKHOLM),
-        )
-        self.assertTrue(needs_refresh)
-        self.assertEqual(rolled_stale.current_day, [])
-        self.assertEqual(rolled_stale.previous_day[0]["date"], "2026-11-30")
+        # Missing next day after midnight sets needs_refresh=True and schedules refresh
+        with (
+            patch.object(
+                coord_mod.dt_util,
+                "now",
+                return_value=datetime(2026, 12, 1, 0, 0, 1, tzinfo=STOCKHOLM),
+            ),
+            patch.object(hass, "async_create_task") as create_task_mock,
+            patch.object(
+                coord, "async_request_refresh", new=MagicMock(return_value="coro")
+            ),
+        ):
+            coord._handle_price_boundary(datetime(2026, 12, 1, 0, 0, 1, tzinfo=STOCKHOLM))
+        create_task_mock.assert_called_once_with("coro")
+        self.assertEqual(coord.data.current_day, [])
+        self.assertEqual(coord.data.quarter_hourly_current_day, [])
+        self.assertEqual(coord.data.previous_day[0]["date"], "2026-11-30")
+        self.assertEqual(coord.data.quarter_hourly_previous_day[0]["date"], "2026-11-30")
 
         unsub()
         self.assertEqual(len(hass._time_change_listeners), 0)
@@ -324,6 +433,7 @@ class TestPricesCoordinator(unittest.TestCase):
                 date(2026, 11, 29),
                 base_price=100000,
                 overrides={13: 160000},
+                include_quarters=True,
             )
         }
         api.get_monthly_cost.return_value = {"0": {"cost": 5000000}}
@@ -336,27 +446,30 @@ class TestPricesCoordinator(unittest.TestCase):
         ):
             asyncio.run(coord.async_refresh())
 
-        # Day-ahead check at 13:05 returns None -> keeps cached today and retries in 15m
+        # Day-ahead check at 13:05 returns None -> keeps cached today (hourly & quarter-hourly) and retries in 15m
         api.get_spot_price.return_value = None
-        with patch.object(
-            coord_mod.dt_util,
-            "now",
-            return_value=datetime(2026, 11, 29, 13, 5, tzinfo=STOCKHOLM),
-        ):
-            data_none = asyncio.run(coord.async_refresh())
-        self.assertEqual(data_none.current_price, 1.6)
-        self.assertEqual(len(data_none.current_day), 24)
-        self.assertEqual(coord.update_interval, timedelta(minutes=15))
-
-        # ConnectionError on 13:20 retry -> also keeps cached today and keeps 15m interval
-        api.get_spot_price.side_effect = api_mod.GreenelyConnectionError("503")
         with patch.object(
             coord_mod.dt_util,
             "now",
             return_value=datetime(2026, 11, 29, 13, 20, tzinfo=STOCKHOLM),
         ):
+            data_none = asyncio.run(coord.async_refresh())
+        self.assertEqual(data_none.current_price, 1.6)
+        self.assertEqual(data_none.quarter_hourly_current_price, 1.59)
+        self.assertEqual(len(data_none.current_day), 24)
+        self.assertEqual(len(data_none.quarter_hourly_current_day), 96)
+        self.assertEqual(coord.update_interval, timedelta(minutes=15))
+
+        # ConnectionError on 13:35 retry -> also keeps cached today and keeps 15m interval
+        api.get_spot_price.side_effect = api_mod.GreenelyConnectionError("503")
+        with patch.object(
+            coord_mod.dt_util,
+            "now",
+            return_value=datetime(2026, 11, 29, 13, 35, tzinfo=STOCKHOLM),
+        ):
             data_err = asyncio.run(coord.async_refresh())
         self.assertEqual(data_err.current_price, 1.6)
+        self.assertEqual(data_err.quarter_hourly_current_price, 1.61)
         self.assertEqual(coord.update_interval, timedelta(minutes=15))
 
     def test_prices_coordinator_retries_on_partial_day_ahead_schedule(self) -> None:
@@ -491,6 +604,299 @@ class TestPricesCoordinator(unittest.TestCase):
         self.assertEqual(data.reference_average, -0.2)
         self.assertEqual(data.price_level, "very_expensive")
         self.assertIsNone(data.price_ratio)
+
+    def test_parse_spot_prices_data_quarter_hourly_and_missing_quarters(self) -> None:
+        # Payload with exact Greenely-like values where hourly price != exact mean(q1..q4)
+        payload = {
+            "data": {
+                "1796338800": {
+                    "quarters_prices": {
+                        "quarter1": 301521,
+                        "quarter2": 304483,
+                        "quarter3": 266873,
+                        "quarter4": 253480,
+                    },
+                    "localtime": "2026-12-04 00:00",
+                    "price": 281590,
+                },
+                "1796342400": {
+                    "quarters_prices": None,
+                    "localtime": "2026-12-04 01:00",
+                    "price": 200000,
+                },
+                "1796346000": {
+                    "quarters_prices": {
+                        "quarter1": 100000,
+                        "quarter2": None,
+                        "quarter3": "bad",
+                        # quarter4 omitted
+                    },
+                    "localtime": "2026-12-04 02:00",
+                    "price": 150000,
+                },
+            }
+        }
+        now_local = datetime(2026, 12, 4, 0, 35, tzinfo=STOCKHOLM)
+        data = prices_mod.parse_spot_prices_data(payload, now_local, current_month=42)
+        self.assertEqual(data.current_month, 42)
+        # Hourly uses server price directly (2.8159), not re-averaged quarters
+        self.assertEqual(data.current_price, 2.8159)
+        self.assertEqual(len(data.current_day), 3)
+        # Quarter-hourly emits 4 + 0 + 1 = 5 valid quarters; active is 00:30 (quarter3)
+        self.assertEqual(data.quarter_hourly_current_price, 2.6687)
+        self.assertEqual(
+            [(p["time"], p["price"]) for p in data.quarter_hourly_current_day],
+            [
+                ("00:00", 3.0152),
+                ("00:15", 3.0448),
+                ("00:30", 2.6687),
+                ("00:45", 2.5348),
+                ("02:00", 1.0),
+            ],
+        )
+        self.assertEqual(len(data.quarter_hourly_slots_current_day), 5)
+        self.assertEqual(
+            data.quarter_hourly_slots_current_day[2].start,
+            datetime(2026, 12, 4, 0, 30, tzinfo=STOCKHOLM),
+        )
+        self.assertEqual(
+            data.quarter_hourly_slots_current_day[2].end,
+            datetime(2026, 12, 4, 0, 45, tzinfo=STOCKHOLM),
+        )
+
+        # When no quarters_prices exist at all, quarter-hourly fields stay empty/None
+        no_quarters = prices_mod.parse_spot_prices_data(
+            {"data": {"0": {"localtime": "2026-12-04 00:00", "price": 100000}}},
+            now_local,
+        )
+        self.assertEqual(no_quarters.current_price, 1.0)
+        self.assertIsNone(no_quarters.quarter_hourly_current_price)
+        self.assertEqual(no_quarters.quarter_hourly_current_day, [])
+        self.assertIsNone(no_quarters.quarter_hourly_price_level)
+        self.assertIsNone(no_quarters.quarter_hourly_reference_average)
+        self.assertIsNone(no_quarters.quarter_hourly_price_ratio)
+
+    def test_parse_spot_prices_data_dst_spring_and_fall(self) -> None:
+        # Spring forward: 2026-03-29 (23h / 92 quarters, skips 02:00)
+        spring_day = date(2026, 3, 29)
+        spring_payload = {"data": _make_epoch_day_spot_payload(spring_day)}
+        spring_now = datetime(2026, 3, 29, 3, 20, tzinfo=STOCKHOLM)
+        spring_data = prices_mod.parse_spot_prices_data(spring_payload, spring_now)
+        self.assertEqual(len(spring_data.current_day), 23)
+        self.assertEqual(len(spring_data.quarter_hourly_current_day), 92)
+        self.assertEqual(len(spring_data.hourly_slots_current_day), 23)
+        self.assertEqual(len(spring_data.quarter_hourly_slots_current_day), 92)
+        # Slot at index 1 is 01:00 (+01:00 -> +01:00? ends at 03:00+02:00)
+        self.assertEqual(
+            spring_data.hourly_slots_current_day[1].start.isoformat(),
+            "2026-03-29T01:00:00+01:00",
+        )
+        self.assertEqual(
+            spring_data.hourly_slots_current_day[2].start.isoformat(),
+            "2026-03-29T03:00:00+02:00",
+        )
+
+        # Fall back: 2026-10-25 (25h / 100 quarters, two 02:00 hours with distinct prices)
+        fall_day = date(2026, 10, 25)
+        fall_payload = {"data": _make_epoch_day_spot_payload(fall_day, step=10000)}
+        # First 02:xx hour (fold=0, CEST +02:00) is idx=2 -> price 120000, q2=120200
+        now_fold0 = datetime(2026, 10, 25, 2, 20, fold=0, tzinfo=STOCKHOLM)
+        data_fold0 = prices_mod.parse_spot_prices_data(fall_payload, now_fold0)
+        self.assertEqual(len(data_fold0.current_day), 25)
+        self.assertEqual(len(data_fold0.quarter_hourly_current_day), 100)
+        self.assertEqual(data_fold0.current_price, 1.2)
+        self.assertEqual(data_fold0.quarter_hourly_current_price, 1.202)
+        self.assertEqual(
+            data_fold0.hourly_slots_current_day[2].start.isoformat(),
+            "2026-10-25T02:00:00+02:00",
+        )
+        self.assertEqual(
+            data_fold0.hourly_slots_current_day[3].start.isoformat(),
+            "2026-10-25T02:00:00+01:00",
+        )
+
+        # Second 02:xx hour (fold=1, CET +01:00) is idx=3 -> price 130000, q2=130200
+        now_fold1 = datetime(2026, 10, 25, 2, 20, fold=1, tzinfo=STOCKHOLM)
+        data_fold1 = prices_mod.parse_spot_prices_data(fall_payload, now_fold1)
+        self.assertEqual(data_fold1.current_price, 1.3)
+        self.assertEqual(data_fold1.quarter_hourly_current_price, 1.302)
+
+        # Rollover from fold=0 to fold=1 selects the second 02:00 slot unambiguously
+        rolled_fold1, needs_refresh = prices_mod.rollover_prices_data(
+            data_fold0, datetime(2026, 10, 25, 2, 15, 1, fold=1, tzinfo=STOCKHOLM)
+        )
+        self.assertFalse(needs_refresh)
+        self.assertEqual(rolled_fold1.current_price, 1.3)
+        self.assertEqual(rolled_fold1.quarter_hourly_current_price, 1.302)
+
+    def test_rollover_prices_data_quarter_hours_and_fallback_without_slots(self) -> None:
+        today = date(2026, 12, 4)
+        tomorrow = date(2026, 12, 5)
+        payload = {
+            "data": {
+                **_make_epoch_day_spot_payload(today, base_price=100000, step=10000),
+                **_make_epoch_day_spot_payload(tomorrow, base_price=200000, step=10000),
+            }
+        }
+        data = prices_mod.parse_spot_prices_data(
+            payload, datetime(2026, 12, 4, 10, 0, 1, tzinfo=STOCKHOLM)
+        )
+        # At 10:00 -> idx 10: price=2.0, q1=2.001
+        self.assertEqual(data.current_price, 2.0)
+        self.assertEqual(data.quarter_hourly_current_price, 2.001)
+
+        # Advance through :15, :30, :45 -> hourly stays 2.0, quarter-hourly advances
+        for minute, expected_q in ((15, 2.002), (30, 2.003), (45, 2.004)):
+            data, needs_refresh = prices_mod.rollover_prices_data(
+                data, datetime(2026, 12, 4, 10, minute, 1, tzinfo=STOCKHOLM)
+            )
+            self.assertFalse(needs_refresh)
+            self.assertEqual(data.current_price, 2.0)
+            self.assertEqual(data.quarter_hourly_current_price, expected_q)
+
+        # Advance across midnight -> rotates both hourly & quarter-hourly schedules + slots
+        midnight_data, needs_refresh = prices_mod.rollover_prices_data(
+            data, datetime(2026, 12, 5, 0, 0, 1, tzinfo=STOCKHOLM)
+        )
+        self.assertFalse(needs_refresh)
+        self.assertEqual(midnight_data.current_price, 2.0)
+        self.assertEqual(midnight_data.quarter_hourly_current_price, 2.001)
+        self.assertEqual(midnight_data.current_day[0]["date"], "2026-12-05")
+        self.assertEqual(midnight_data.previous_day[0]["date"], "2026-12-04")
+        self.assertEqual(midnight_data.next_day, [])
+        self.assertEqual(midnight_data.quarter_hourly_current_day[0]["date"], "2026-12-05")
+        self.assertEqual(midnight_data.quarter_hourly_previous_day[0]["date"], "2026-12-04")
+        self.assertEqual(midnight_data.quarter_hourly_next_day, [])
+        self.assertEqual(len(midnight_data.hourly_slots_current_day), 24)
+        self.assertEqual(len(midnight_data.quarter_hourly_slots_current_day), 96)
+        self.assertEqual(midnight_data.hourly_slots_next_day, [])
+        self.assertEqual(midnight_data.quarter_hourly_slots_next_day, [])
+
+        # Fallback rollover when GreenelyPricesData was constructed manually without *_slots_*
+        manual = prices_mod.GreenelyPricesData(
+            current_day=[{"date": "2026-12-04", "time": "10:00", "price": 1.0}],
+            quarter_hourly_current_day=[
+                {"date": "2026-12-04", "time": "10:00", "price": 0.9},
+                {"date": "2026-12-04", "time": "10:15", "price": 1.1},
+            ],
+        )
+        rolled_manual, needs_refresh = prices_mod.rollover_prices_data(
+            manual, datetime(2026, 12, 4, 10, 29, 0, tzinfo=STOCKHOLM)
+        )
+        self.assertFalse(needs_refresh)
+        self.assertEqual(rolled_manual.current_price, 1.0)
+        self.assertEqual(rolled_manual.quarter_hourly_current_price, 1.1)
+
+    def test_parse_spot_prices_defensive_inputs_and_monthly_cost_none(self) -> None:
+        self.assertIsNone(prices_mod.calculate_monthly_cost(None))
+        now_local = datetime(2026, 12, 4, 10, 0, tzinfo=STOCKHOLM)
+
+        # Non-dict data returns empty schedule
+        empty_data = prices_mod.parse_spot_prices_data({"data": None}, now_local)
+        self.assertIsNone(empty_data.current_price)
+        self.assertEqual(empty_data.current_day, [])
+
+        # Skips non-dict items, bad timestamps, and out-of-range dates (including quarters)
+        malformed = {
+            "data": {
+                "bad_item": "not_a_dict",
+                "bad_price_bool": {"localtime": "2026-12-04 08:00", "price": True},
+                "bad_price_str": {"localtime": "2026-12-04 09:00", "price": "bad"},
+                "bad_ts": {"localtime": "not-a-timestamp", "price": 100000},
+                "too_old": {
+                    "localtime": "2026-12-01 10:00",
+                    "price": 100000,
+                    "quarters_prices": {"quarter1": 100000},
+                },
+                "valid": {
+                    "localtime": "2026-12-04 10:00",
+                    "price": 120000,
+                    "quarters_prices": {"quarter1": 110000},
+                },
+            }
+        }
+        parsed = prices_mod.parse_spot_prices_data(malformed, now_local)
+        self.assertEqual(parsed.current_price, 1.2)
+        self.assertEqual(len(parsed.current_day), 1)
+        self.assertEqual(parsed.quarter_hourly_current_price, 1.1)
+
+        # Naive now_local fallback also works cleanly
+        naive_now = datetime(2026, 12, 4, 10, 0)
+        parsed_naive = prices_mod.parse_spot_prices_data(malformed, naive_now)
+        self.assertEqual(parsed_naive.current_price, 1.2)
+        self.assertEqual(parsed_naive.quarter_hourly_current_price, 1.1)
+
+    def test_prices_coordinator_without_quarters_marks_day_complete(self) -> None:
+        hass = HomeAssistant()
+        api = MagicMock()
+        today_payload = _make_day_spot_payload(
+            date(2026, 11, 29), base_price=100000, include_quarters=False
+        )
+        tomorrow_payload = _make_day_spot_payload(
+            date(2026, 11, 30), base_price=90000, key_offset=100, include_quarters=False
+        )
+        api.get_spot_price.return_value = {"data": {**today_payload, **tomorrow_payload}}
+        api.get_monthly_cost.return_value = {"0": {"cost": 5000000}}
+        coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
+        with patch.object(
+            coord_mod.dt_util,
+            "now",
+            return_value=datetime(2026, 11, 29, 14, 0, tzinfo=STOCKHOLM),
+        ):
+            data = asyncio.run(coord.async_refresh())
+        self.assertEqual(len(data.current_day), 24)
+        self.assertEqual(data.quarter_hourly_current_day, [])
+        self.assertIsNone(data.quarter_hourly_current_price)
+        self.assertEqual(coord.update_interval, timedelta(hours=1))
+
+    def test_rollover_prices_data_multi_day_gap_avoids_stale_previous_day(self) -> None:
+        payload = {
+            "data": {
+                **_make_epoch_day_spot_payload(date(2026, 12, 2), base_price=80000),
+                **_make_epoch_day_spot_payload(date(2026, 12, 3), base_price=100000),
+                **_make_epoch_day_spot_payload(date(2026, 12, 4), base_price=120000),
+            }
+        }
+        cached = prices_mod.parse_spot_prices_data(
+            payload, datetime(2026, 12, 3, 10, 0, tzinfo=STOCKHOLM)
+        )
+
+        # Rollover to Dec 5 (1-day gap past Dec 4): next_day (Dec 4) becomes previous_day
+        rolled_dec5, needs_refresh = prices_mod.rollover_prices_data(
+            cached, datetime(2026, 12, 5, 0, 5, tzinfo=STOCKHOLM)
+        )
+        self.assertTrue(needs_refresh)
+        self.assertEqual(rolled_dec5.current_day, [])
+        self.assertEqual(rolled_dec5.next_day, [])
+        self.assertEqual(rolled_dec5.previous_day[0]["date"], "2026-12-04")
+        self.assertEqual(rolled_dec5.quarter_hourly_previous_day[0]["date"], "2026-12-04")
+        self.assertEqual(
+            rolled_dec5.hourly_slots_previous_day[0].start.date(), date(2026, 12, 4)
+        )
+        self.assertEqual(
+            rolled_dec5.quarter_hourly_slots_previous_day[0].start.date(),
+            date(2026, 12, 4),
+        )
+
+        # Rollover from Dec 5 (previous_day=Dec 4, current_day=[], next_day=[]) still on Dec 5
+        # keeps Dec 4 in previous_day
+        rolled_same_prev, needs_refresh = prices_mod.rollover_prices_data(
+            rolled_dec5, datetime(2026, 12, 5, 1, 5, tzinfo=STOCKHOLM)
+        )
+        self.assertTrue(needs_refresh)
+        self.assertEqual(rolled_same_prev.previous_day[0]["date"], "2026-12-04")
+
+        # Rollover to Dec 7 (multi-day gap): stale Dec 2 is cleared from previous_day
+        rolled_dec7, needs_refresh = prices_mod.rollover_prices_data(
+            cached, datetime(2026, 12, 7, 0, 5, tzinfo=STOCKHOLM)
+        )
+        self.assertTrue(needs_refresh)
+        self.assertEqual(rolled_dec7.previous_day, [])
+        self.assertEqual(rolled_dec7.current_day, [])
+        self.assertEqual(rolled_dec7.next_day, [])
+        self.assertEqual(rolled_dec7.quarter_hourly_previous_day, [])
+        self.assertEqual(rolled_dec7.hourly_slots_previous_day, [])
+        self.assertEqual(rolled_dec7.quarter_hourly_slots_previous_day, [])
 
 
 if __name__ == "__main__":

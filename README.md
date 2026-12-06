@@ -15,11 +15,14 @@ Imports finalized hourly kWh consumption and hourly electricity cost directly in
 - **Yesterday's Usage sensor (`sensor.greenely_energy_yesterday_usage`)**  
 Lightweight `kWh` sensor computed from the hourly data (zero extra API calls).  
 
-- **Spot Price sensor (`sensor.greenely_energy_prices`)**  
-Live hourly electricity price (in your Home Assistant currency, defaulting to `SEK/kWh`) with today, tomorrow, and yesterday hourly schedules in attributes plus current month cost.  
+- **Spot Price sensors (`sensor.greenely_energy_prices` & opt-in `sensor.greenely_energy_quarter_hourly_prices`)**  
+Live hourly electricity price (in your Home Assistant currency, defaulting to `SEK/kWh`) with today, tomorrow, and yesterday schedules in attributes plus current month cost, alongside opt-in 15-minute quarter-hourly sensors.  
 
-- **Relative Price Level sensor (`sensor.greenely_energy_price_level`)**  
-Enum sensor classifying the current hour (`very_cheap`, `cheap`, `normal`, `expensive`, `very_expensive`) relative to today's 24-hour average so automations don't rely on hardcoded price thresholds.  
+- **Relative Price Level sensors (`sensor.greenely_energy_price_level` & opt-in `sensor.greenely_energy_quarter_hourly_price_level`)**  
+Enum sensors classifying the current hour or quarter-hour (`very_cheap`, `cheap`, `normal`, `expensive`, `very_expensive`) relative to today's average so automations don't rely on hardcoded price thresholds.  
+
+- **`greenely_energy.get_prices` action**  
+Query cached hourly or 15-minute ISO-8601 spot prices on demand in automations, scripts, and templates.  
 
 - **UI setup & reauthentication**  
 Two-step credential and facility selection flow with automatic Home Assistant reauthentication prompts if your credentials expire.
@@ -67,7 +70,7 @@ Open **Settings → Devices & Services → Greenely Energy → Configure**:
 | :--- | :--- | :---: | :--- |
 | **Energy Dashboard statistics** | boolean | `true` | Imports hourly kWh consumption and cost into Home Assistant Long-Term Statistics and creates `sensor.greenely_energy_yesterday_usage`. |
 | **Statistics backfill days** | number | `365` | Days of hourly history to backfill on first setup (subsequent refreshes only fetch new hours). |
-| **Price sensor** | boolean | `true` | Creates `sensor.greenely_energy_prices` and `sensor.greenely_energy_price_level` with live hourly spot price, relative price level, and daily schedules. |
+| **Price sensor** | boolean | `true` | Creates hourly price and price level sensors (enabled) plus opt-in quarter-hourly sensors (disabled by default) and enables the `greenely_energy.get_prices` action. |
 
 <p>
 <img src="documentation/screenshots/greenely-options.png" alt="Greenely options dialog" width="480" /><br />
@@ -104,7 +107,9 @@ You can also visualize daily, weekly, or monthly bars on any regular dashboard u
 
 Alongside it, `sensor.greenely_energy_price_level` classifies the current hour into `very_cheap`, `cheap`, `normal`, `expensive`, or `very_expensive` against today's 24-hour average, exposing `reference_average` and `price_ratio` as attributes for threshold-free automations. Each day's hourly `level` in `current_day`, `next_day`, and `previous_day` is computed against that day's own 24-hour average.
 
-To view yesterday's, today's, and upcoming tomorrow prices on a dashboard (or automate around cheap hours), see [documentation/dashboards.md](documentation/dashboards.md) for copy-paste examples using `apexcharts-card`, Home Assistant's built-in **Markdown** card, template sensors, and price-level automations.
+If your tariff or automations need 15-minute resolution, enable `sensor.greenely_energy_quarter_hourly_prices` and `sensor.greenely_energy_quarter_hourly_price_level` (disabled by default) on the device page under **Settings → Devices & Services → Greenely Energy**. Both hourly and 15-minute schedules can also be queried directly in automations and scripts with `greenely_energy.get_prices`.
+
+See [documentation/dashboards.md](documentation/dashboards.md) for built-in dashboard cards, template sensors, automation examples, and `greenely_energy.get_prices` parameters.
 
 ## Removal
 To remove **Greenely Energy** from Home Assistant:
@@ -130,4 +135,4 @@ logger:
 
 **Greenely Energy** (this integration) started as a fork of [sensor.greenely](https://github.com/linsvensson/sensor.greenely) by [linsvensson](https://github.com/linsvensson).
 
-**Greenely Energy** stores data in its own domain within Home Assistant so you can install and run _both_ integrations at the same time if you want to. Because Greenely doesn't provide an open public API, this integration accesses your account data using the mobile app API (polling hourly for electricity usage/cost statistics and monthly cost, advancing spot-price sensors locally at the top of each hour with 15-minute day-ahead checks after 13:00 until tomorrow's prices publish, and caching authentication tokens with automatic retry on expiry).
+**Greenely Energy** stores data in its own domain within Home Assistant so you can install and run _both_ integrations at the same time if you want to. Because Greenely doesn't provide an open public API, this integration accesses your account data using the mobile app API (polling hourly for electricity usage/cost statistics and monthly cost, advancing hourly and quarter-hourly spot-price sensors locally at `:00`, `:15`, `:30`, and `:45` with 15-minute day-ahead checks after 13:00 until tomorrow's prices publish, and caching authentication tokens with automatic retry on expiry).
