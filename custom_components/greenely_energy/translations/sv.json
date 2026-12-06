@@ -89,10 +89,10 @@
             "message": "Greenely Energy-konfigurationen {entry_id} hittades inte eller är inte laddad."
         },
         "invalid_day": {
-            "message": "Ogiltigt dagfilter '{day}'. Välj previous_day, current_day, next_day eller all."
+            "message": "Ogiltigt dagfilter {day}. Välj previous_day, current_day, next_day eller all."
         },
         "invalid_resolution": {
-            "message": "Ogiltig prisupplösning '{resolution}'. Välj hourly eller quarter_hourly."
+            "message": "Ogiltig prisupplösning {resolution}. Välj hourly eller quarter_hourly."
         },
         "prices_disabled": {
             "message": "Spotpriser är inaktiverade för denna Greenely Energy-konfiguration."

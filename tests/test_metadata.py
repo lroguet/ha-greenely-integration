@@ -57,6 +57,11 @@ class TestIntegrationMetadata(unittest.TestCase):
                 self.assertTrue(
                     obj.strip(), msg=f"Empty translation string at {lang}:{path}"
                 )
+                self.assertNotRegex(
+                    obj,
+                    r"'\{[^}]+\}'",
+                    msg=f"Single-quoted placeholder in {lang}:{path}",
+                )
 
         for lang, data in translations.items():
             self.assertEqual(

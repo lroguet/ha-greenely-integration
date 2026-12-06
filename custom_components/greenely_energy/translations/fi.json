@@ -89,10 +89,10 @@
             "message": "Greenely Energy -määritystä {entry_id} ei löytynyt tai se ei ole ladattu."
         },
         "invalid_day": {
-            "message": "Tuntematon päiväsuodatin '{day}'. Valitse previous_day, current_day, next_day tai all."
+            "message": "Tuntematon päiväsuodatin {day}. Valitse previous_day, current_day, next_day tai all."
         },
         "invalid_resolution": {
-            "message": "Tuntematon hintatarkkuus '{resolution}'. Valitse hourly tai quarter_hourly."
+            "message": "Tuntematon hintatarkkuus {resolution}. Valitse hourly tai quarter_hourly."
         },
         "prices_disabled": {
             "message": "Pörssihintojen seuranta on poistettu käytöstä tässä Greenely Energy -määrityksessä."

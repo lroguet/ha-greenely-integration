@@ -89,10 +89,10 @@
             "message": "Greenely Energy config entry {entry_id} was not found or is not loaded."
         },
         "invalid_day": {
-            "message": "Unsupported day filter '{day}'. Choose previous_day, current_day, next_day, or all."
+            "message": "Unsupported day filter {day}. Choose previous_day, current_day, next_day, or all."
         },
         "invalid_resolution": {
-            "message": "Unsupported price resolution '{resolution}'. Choose hourly or quarter_hourly."
+            "message": "Unsupported price resolution {resolution}. Choose hourly or quarter_hourly."
         },
         "prices_disabled": {
             "message": "Spot price tracking is disabled for this Greenely Energy config entry."
