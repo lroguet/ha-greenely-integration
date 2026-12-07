@@ -69,7 +69,7 @@ Open **Settings → Devices & Services → Greenely Energy → Configure**:
 | Key | Type | Default | Description |
 | :--- | :--- | :---: | :--- |
 | **Energy Dashboard statistics** | boolean | `true` | Imports hourly kWh consumption and cost into Home Assistant Long-Term Statistics and creates `sensor.greenely_energy_yesterday_usage`. |
-| **Statistics backfill days** | number | `365` | Days of hourly history to backfill on first setup (subsequent refreshes only fetch new hours). |
+| **Statistics backfill days** | number | `365` | Days of hourly history to backfill on first setup (subsequent refreshes import new hours and reconcile the past 7 days). |
 | **Price sensor** | boolean | `true` | Creates hourly price and price level sensors (enabled) plus opt-in quarter-hourly sensors (disabled by default) and enables the `greenely_energy.get_prices` action. |
 
 <p>
@@ -88,7 +88,7 @@ When **Energy Dashboard statistics** is enabled (default), hourly consumption an
 3. Select **Greenely Energy `<facility_id>` Electricity Consumption** (`greenely_energy:<facility_id>_electricity_consumption`).
 4. Under **Track total costs**, choose **Use an entity tracking the total costs** and select **Greenely Energy `<facility_id>` Electricity Cost** (`greenely_energy:<facility_id>_electricity_cost`). *(Do not select `sensor.greenely_energy_prices` here—that entity reports the live hourly rate, not cumulative total cost.)*
 
-The integration fetches completed hours through today whenever Greenely publishes them (skipping the in-progress current hour and any unreported/null hours). If your grid operator only delivers meter readings to Greenely the following day, **Today** will stay blank until tomorrow's readings arrive, while **Yesterday**, **Week**, **Month**, and **Year** views populate automatically with hourly bars.
+The integration fetches completed hours through today whenever Greenely publishes them (skipping the in-progress current hour and any unreported/null hours) and automatically reconciles the past 7 days to backfill delayed readings or revised values. If your grid operator only delivers meter readings to Greenely the following day, **Today** will stay blank until tomorrow's readings arrive, while **Yesterday**, **Week**, **Month**, and **Year** views populate automatically with hourly bars.
 
 <p>
 <img src="documentation/screenshots/greenely-energy-dashboard.png" alt="Home Assistant Energy Dashboard populated by Greenely Energy" width="420" /><br />

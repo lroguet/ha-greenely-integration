@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.1] - 2026-12-07
+
+### Fixed
+- Added a 7-day rolling lookback reconciliation for hourly electricity consumption and cost Long-Term Statistics (`greenely_energy:<facility_id>_electricity_consumption` and `greenely_energy:<facility_id>_electricity_cost`), automatically backfilling delayed or missing hours and updating revised values while recalculating downstream cumulative sums.
+- Prevented caught-up statistics refreshes from skipping API syncs when an hourly gap exists within the 7-day lookback window, while preserving append-only fallback if recorder period statistics are unavailable.
+- Expanded unit test suite to 66 tests covering reconciliation helpers, gap healing, value revisions, and fallback behavior.
+
 ## [1.3.0] - 2026-12-06
 
 ### Added
