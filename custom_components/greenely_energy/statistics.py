@@ -22,6 +22,8 @@ _LOGGER = logging.getLogger(__name__)
 
 STATISTICS_UPDATE_INTERVAL = timedelta(hours=1)
 MAX_FETCH_CHUNK_DAYS = 90
+RECONCILE_LOOKBACK_DAYS = 7
+STATISTIC_VALUE_TOLERANCE = 5e-6
 CONSUMPTION_STATISTIC_SUFFIX = "electricity_consumption"
 COST_STATISTIC_SUFFIX = "electricity_cost"
 ENERGY_SCALE_DIVISOR = 1000.0
@@ -264,6 +266,123 @@ def sum_entries_for_local_date(
     return round(sum(matching), 3)
 
 
+def _parse_stat_start_ts(raw_start: Any) -> int | None:
+    """Parse a recorder statistic start value into a Unix timestamp in seconds."""
+    if isinstance(raw_start, datetime):
+        return int(raw_start.timestamp())
+    if isinstance(raw_start, (int, float)) and not isinstance(raw_start, bool):
+        return int(raw_start)
+    return None
+
+
+def extract_hourly_sums(
+    period_stats: dict[str, list[dict[str, Any]]] | None,
+    statistic_id: str,
+) -> list[tuple[int, float]]:
+    """Extract sorted, deduplicated (start_ts, sum) pairs from statistics_during_period."""
+    rows = period_stats.get(statistic_id) if period_stats else None
+    if not rows:
+        return []
+
+    by_ts: dict[int, float] = {}
+    for row in rows:
+        start_ts = _parse_stat_start_ts(row.get("start"))
+        raw_sum = row.get("sum")
+        if (
+            start_ts is None
+            or isinstance(raw_sum, bool)
+            or not isinstance(raw_sum, (int, float))
+        ):
+            continue
+        by_ts[start_ts] = float(raw_sum)
+
+    return sorted(by_ts.items(), key=lambda pair: pair[0])
+
+
+def select_reconcile_window(
+    stored_sums: list[tuple[int, float]],
+    reconcile_start_ts: int,
+) -> list[tuple[int, float]]:
+    """Trim stored_sums to start at the latest anchor row strictly before reconcile_start_ts."""
+    if not stored_sums:
+        return []
+
+    anchor_idx = 0
+    for idx, (ts, _) in enumerate(stored_sums):
+        if ts < reconcile_start_ts:
+            anchor_idx = idx
+        else:
+            break
+    return stored_sums[anchor_idx:]
+
+
+def has_hourly_gap(stored_sums: list[tuple[int, float]]) -> bool:
+    """Return True if any consecutive stored rows are more than one hour apart."""
+    return any(
+        curr_ts - prev_ts > 3600
+        for (prev_ts, _), (curr_ts, _) in zip(stored_sums, stored_sums[1:])
+    )
+
+
+def build_reconciled_statistic_data(
+    entries: list[tuple[datetime, float]],
+    stored_sums: list[tuple[int, float]],
+    max_start_utc: datetime | None = None,
+    tolerance: float = STATISTIC_VALUE_TOLERANCE,
+) -> list[StatisticData]:
+    """Diff API hourly entries against stored cumulative sums and rebuild from first change."""
+    if not stored_sums:
+        return []
+
+    anchor_ts, anchor_sum = stored_sums[0]
+    stored_sum_by_ts: dict[int, float] = {}
+    stored_deltas: dict[int, float] = {}
+    prev_sum = float(anchor_sum)
+    for ts, cum_sum in stored_sums[1:]:
+        stored_sum_by_ts[ts] = float(cum_sum)
+        stored_deltas[ts] = round(float(cum_sum) - prev_sum, 6)
+        prev_sum = float(cum_sum)
+
+    max_ts = int(max_start_utc.timestamp()) if max_start_utc is not None else None
+    api_deltas: dict[int, float] = {}
+    for dt_utc, delta in entries:
+        ts = int(dt_utc.timestamp())
+        if ts > anchor_ts and (max_ts is None or ts < max_ts):
+            api_deltas[ts] = delta
+
+    all_ts = sorted(set(stored_deltas) | set(api_deltas))
+    if not all_ts:
+        return []
+
+    running_sum = float(anchor_sum)
+    first_diff_idx: int | None = None
+    target_rows: list[tuple[int, float]] = []
+
+    for idx, ts in enumerate(all_ts):
+        delta = api_deltas[ts] if ts in api_deltas else stored_deltas[ts]
+        if first_diff_idx is None:
+            if ts not in stored_deltas or abs(delta - stored_deltas[ts]) > tolerance:
+                first_diff_idx = idx
+                running_sum = round(running_sum + delta, 6)
+            else:
+                running_sum = stored_sum_by_ts[ts]
+        else:
+            running_sum = round(running_sum + delta, 6)
+        target_rows.append((ts, running_sum))
+
+    if first_diff_idx is None:
+        return []
+
+    return [
+        StatisticData(
+            start=datetime.fromtimestamp(ts, tz=UTC),
+            state=cum_sum,
+            sum=cum_sum,
+        )
+        for ts, cum_sum in target_rows[first_diff_idx:]
+    ]
+
+
 def extract_last_stat(
     last_stats: dict[str, list[dict[str, Any]]],
     statistic_id: str,
@@ -274,14 +393,7 @@ def extract_last_stat(
         return None, 0.0
 
     row = rows[0]
-    raw_start = row.get("start")
-    if isinstance(raw_start, datetime):
-        last_start_ts: int | None = int(raw_start.timestamp())
-    elif isinstance(raw_start, (int, float)):
-        last_start_ts = int(raw_start)
-    else:
-        last_start_ts = None
-
+    last_start_ts = _parse_stat_start_ts(row.get("start"))
     raw_sum = row.get("sum")
     last_sum = float(raw_sum) if isinstance(raw_sum, (int, float)) else 0.0
     return last_start_ts, last_sum

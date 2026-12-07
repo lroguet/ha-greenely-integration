@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from datetime import UTC, date, datetime
+from datetime import UTC, date, datetime, timedelta
 import importlib
 import unittest
 from unittest.mock import MagicMock, patch
@@ -163,6 +163,190 @@ class TestStatisticsHelpers(unittest.TestCase):
         )
         self.assertEqual(again, [])
 
+    def test_extract_hourly_sums_window_selection_and_gap_detection(self) -> None:
+        self.assertEqual(stats_mod.RECONCILE_LOOKBACK_DAYS, 7)
+
+        self.assertEqual(stats_mod.extract_hourly_sums(None, "s1"), [])
+        self.assertEqual(stats_mod.extract_hourly_sums({}, "s1"), [])
+        self.assertEqual(stats_mod.extract_hourly_sums({"s1": []}, "s1"), [])
+
+        dt_0 = datetime(2026, 12, 1, 0, 0, tzinfo=UTC)
+        dt_1 = datetime(2026, 12, 1, 1, 0, tzinfo=UTC)
+        dt_2 = datetime(2026, 12, 1, 2, 0, tzinfo=UTC)
+        period_stats = {
+            "s1": [
+                {"start": dt_2, "sum": 3.5},
+                {"start": int(dt_0.timestamp()), "sum": 1},
+                {"start": float(dt_1.timestamp()), "sum": 2.25},
+                {"start": int(dt_1.timestamp()), "sum": 2.5},  # duplicate overrides
+                {"start": True, "sum": 9.9},
+                {"start": "bad", "sum": 9.9},
+                {"start": int(dt_2.timestamp()) + 3600, "sum": None},
+                {"start": int(dt_2.timestamp()) + 7200, "sum": True},
+                {"start": int(dt_2.timestamp()) + 10800, "sum": "nan"},
+            ]
+        }
+        extracted = stats_mod.extract_hourly_sums(period_stats, "s1")
+        self.assertEqual(
+            extracted,
+            [
+                (int(dt_0.timestamp()), 1.0),
+                (int(dt_1.timestamp()), 2.5),
+                (int(dt_2.timestamp()), 3.5),
+            ],
+        )
+
+        self.assertEqual(
+            stats_mod.select_reconcile_window([], int(dt_1.timestamp())), []
+        )
+        # Anchors on the latest row strictly before reconcile_start_ts
+        self.assertEqual(
+            stats_mod.select_reconcile_window(extracted, int(dt_2.timestamp())),
+            extracted[1:],
+        )
+        # Young installation: all rows >= reconcile_start_ts -> keep index 0 as anchor
+        self.assertEqual(
+            stats_mod.select_reconcile_window(extracted, int(dt_0.timestamp())),
+            extracted,
+        )
+        # Stale history: all rows < reconcile_start_ts -> keep last row as anchor
+        self.assertEqual(
+            stats_mod.select_reconcile_window(extracted, int(dt_2.timestamp()) + 3600),
+            extracted[-1:],
+        )
+
+        # Gap detection on empty, single-row, contiguous (including DST), and gapped
+        self.assertFalse(stats_mod.has_hourly_gap([]))
+        self.assertFalse(stats_mod.has_hourly_gap([(int(dt_0.timestamp()), 1.0)]))
+
+        spring_0 = int(datetime(2026, 3, 29, 0, 0, tzinfo=UTC).timestamp())
+        spring_1 = int(datetime(2026, 3, 29, 1, 0, tzinfo=UTC).timestamp())
+        self.assertFalse(
+            stats_mod.has_hourly_gap([(spring_0, 1.0), (spring_1, 2.0)])
+        )
+
+        fall_0 = int(datetime(2026, 10, 25, 0, 0, tzinfo=UTC).timestamp())
+        fall_1 = int(datetime(2026, 10, 25, 1, 0, tzinfo=UTC).timestamp())
+        fall_2 = int(datetime(2026, 10, 25, 2, 0, tzinfo=UTC).timestamp())
+        self.assertFalse(
+            stats_mod.has_hourly_gap(
+                [(fall_0, 1.0), (fall_1, 2.0), (fall_2, 3.0)]
+            )
+        )
+        self.assertTrue(
+            stats_mod.has_hourly_gap([(fall_0, 1.0), (fall_2, 3.0)])
+        )
+
+    def test_build_reconciled_statistic_data(self) -> None:
+        h0 = datetime(2026, 12, 6, 5, 0, tzinfo=UTC)
+        h1 = datetime(2026, 12, 6, 6, 0, tzinfo=UTC)
+        h2 = datetime(2026, 12, 6, 7, 0, tzinfo=UTC)
+        h3 = datetime(2026, 12, 6, 8, 0, tzinfo=UTC)
+        h4 = datetime(2026, 12, 6, 9, 0, tzinfo=UTC)
+
+        # Empty stored_sums returns []
+        self.assertEqual(
+            stats_mod.build_reconciled_statistic_data([(h1, 1.0)], []), []
+        )
+
+        # Stored sums with only anchor and no valid api entries returns []
+        self.assertEqual(
+            stats_mod.build_reconciled_statistic_data(
+                [(h0, 1.0), (h2, 1.0)],
+                [(int(h0.timestamp()), 5.0)],
+                max_start_utc=h2,
+            ),
+            [],
+        )
+
+        stored_contiguous = [
+            (int(h0.timestamp()), 10.0),
+            (int(h1.timestamp()), 11.5),
+            (int(h2.timestamp()), 12.0),
+        ]
+
+        # No changes (including float noise within STATISTIC_VALUE_TOLERANCE) -> []
+        entries_unchanged = [
+            (h0, 99.0),  # <= anchor_ts, ignored
+            (h1, 1.5 + 1e-7),
+            (h2, 0.5 - 1e-7),
+            (h3, 2.0),  # >= max_start_utc, ignored
+        ]
+        self.assertEqual(
+            stats_mod.build_reconciled_statistic_data(
+                entries_unchanged, stored_contiguous, max_start_utc=h3
+            ),
+            [],
+        )
+
+        # Normal append of 1 new hour emits only that 1 row
+        appended = stats_mod.build_reconciled_statistic_data(
+            [(h1, 1.5), (h2, 0.5), (h3, 2.25)],
+            stored_contiguous,
+            max_start_utc=h4,
+        )
+        self.assertEqual(len(appended), 1)
+        self.assertEqual(appended[0]["start"], h3)
+        self.assertEqual(appended[0]["sum"], 14.25)
+        self.assertEqual(appended[0]["state"], 14.25)
+
+        # Filling a missing middle hour (including 0.0 usage) shifts downstream sums
+        stored_with_gap = [
+            (int(h0.timestamp()), 10.0),
+            (int(h1.timestamp()), 11.5),
+            # h2 missing
+            (int(h3.timestamp()), 13.0),  # delta = 1.5
+        ]
+        filled_zero = stats_mod.build_reconciled_statistic_data(
+            [(h1, 1.5), (h2, 0.0), (h3, 1.5)],
+            stored_with_gap,
+            max_start_utc=h4,
+        )
+        self.assertEqual(
+            [(row["start"], row["sum"]) for row in filled_zero],
+            [(h2, 11.5), (h3, 13.0)],
+        )
+
+        filled_nonzero = stats_mod.build_reconciled_statistic_data(
+            [(h1, 1.5), (h2, 1.2), (h3, 1.5)],
+            stored_with_gap,
+            max_start_utc=h4,
+        )
+        self.assertEqual(
+            [(row["start"], row["sum"]) for row in filled_nonzero],
+            [(h2, 12.7), (h3, 14.2)],
+        )
+
+        # Revising a past hour (including negative cost) shifts from revised hour onward
+        revised = stats_mod.build_reconciled_statistic_data(
+            [(h1, 1.5), (h2, -0.25)],
+            stored_contiguous,
+            max_start_utc=h3,
+        )
+        self.assertEqual(
+            [(row["start"], row["sum"]) for row in revised],
+            [(h2, 11.25)],
+        )
+
+        # Transient API omission of already-stored hour preserves stored delta
+        self.assertEqual(
+            stats_mod.build_reconciled_statistic_data(
+                [(h2, 0.5)],  # h1 omitted by API
+                stored_contiguous,
+                max_start_utc=h3,
+            ),
+            [],
+        )
+        omitted_then_append = stats_mod.build_reconciled_statistic_data(
+            [(h2, 0.5), (h3, 1.0)],
+            stored_contiguous,
+            max_start_utc=h4,
+        )
+        self.assertEqual(
+            [(row["start"], row["sum"]) for row in omitted_then_append],
+            [(h3, 13.0)],
+        )
+
 
 class TestStatisticsCoordinator(unittest.TestCase):
     """Tests for chunked backfill, yesterday total, up-to-date skip, and errors."""
@@ -240,11 +424,23 @@ class TestStatisticsCoordinator(unittest.TestCase):
             facility_id="999",
             backfill_days=365,
         )
-        period_mock = MagicMock(
-            return_value={
+        def fake_period_stats(
+            _hass, _start, _end, _stat_ids, period, _units, _types
+        ):
+            if period == "hour":
+                hourly_rows = []
+                running = 0.0
+                start_dt = datetime(2026, 11, 27, 21, 0, tzinfo=UTC)
+                while start_dt <= rows[-1]["start"]:
+                    running += 0.5
+                    hourly_rows.append({"start": start_dt, "sum": running})
+                    start_dt += timedelta(hours=1)
+                return {"greenely_energy:999_electricity_consumption": hourly_rows}
+            return {
                 "greenely_energy:999_electricity_consumption": [{"change": 33.094}]
             }
-        )
+
+        period_mock = MagicMock(side_effect=fake_period_stats)
 
         with (
             patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
@@ -264,9 +460,245 @@ class TestStatisticsCoordinator(unittest.TestCase):
 
         api.get_hourly_usage.assert_not_called()
         add_mock.assert_not_called()
-        period_mock.assert_called_once()
+        self.assertEqual(period_mock.call_count, 2)  # hour(usage), day(yesterday)
         self.assertEqual(restarted_data.yesterday_usage_kwh, 33.094)
         self.assertEqual(restarted_data.yesterday_date, date(2026, 11, 27))
+
+    def test_reconciles_delayed_missing_hour_when_latest_hour_is_caught_up(self) -> None:
+        hass = HomeAssistant()
+        api = MagicMock()
+        api.check_auth.return_value = True
+
+        # Scenario: 2026-12-07 14:30 CET. Yesterday 07:00-08:00 CET was missing until now,
+        # while 08:00 CET onward and today's completed hours (up to 13:00 CET) are already in LTS.
+        fixed_now = datetime(2026, 12, 7, 14, 30, tzinfo=STOCKHOLM)
+        anchor_local = datetime(2026, 12, 6, 5, 0, tzinfo=STOCKHOLM)
+        missing_local = datetime(2026, 12, 6, 7, 0, tzinfo=STOCKHOLM)
+        last_completed_local = datetime(2026, 12, 7, 13, 0, tzinfo=STOCKHOLM)
+
+        stored_usage_rows: list[dict] = []
+        stored_cost_rows: list[dict] = []
+        api_usage_data: dict[str, dict] = {}
+        api_cost_data: dict[str, dict] = {}
+
+        usage_sum = 9.0
+        cost_sum = 18.0
+        cur_local = anchor_local
+        idx = 0
+        while cur_local <= last_completed_local:
+            localtime_str = cur_local.strftime("%Y-%m-%d %H:%M")
+            cur_utc = cur_local.astimezone(UTC)
+            if cur_local == missing_local:
+                api_usage_data[str(idx)] = {"localtime": localtime_str, "usage": 1200}
+                api_cost_data[str(idx)] = {"localtime": localtime_str, "cost": 180000}
+            else:
+                usage_wh = 1000 if cur_local != datetime(2026, 12, 6, 8, 0, tzinfo=STOCKHOLM) else 2500
+                cost_raw = 200000
+                usage_sum = round(usage_sum + usage_wh / 1000.0, 6)
+                cost_sum = round(cost_sum + cost_raw / 100000.0, 6)
+                stored_usage_rows.append({"start": cur_utc, "sum": usage_sum})
+                stored_cost_rows.append({"start": cur_utc, "sum": cost_sum})
+                api_usage_data[str(idx)] = {"localtime": localtime_str, "usage": usage_wh}
+                api_cost_data[str(idx)] = {"localtime": localtime_str, "cost": cost_raw}
+            idx += 1
+            cur_local = (cur_utc + timedelta(hours=1)).astimezone(STOCKHOLM)
+
+        api.get_hourly_usage.return_value = api_usage_data
+        api.get_hourly_cost.return_value = api_cost_data
+
+        consumption_id = "greenely_energy:196202_electricity_consumption"
+        cost_id = "greenely_energy:196202_electricity_cost"
+
+        def fake_period_stats(
+            _hass, _start, _end, stat_ids, _period, _units, _types
+        ):
+            stat_id = next(iter(stat_ids))
+            if stat_id == consumption_id:
+                return {consumption_id: stored_usage_rows}
+            return {cost_id: stored_cost_rows}
+
+        coord = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass,
+            api=api,
+            facility_id="196202",
+            backfill_days=365,
+        )
+        add_mock = MagicMock()
+
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(
+                coord_mod,
+                "get_last_statistics",
+                side_effect=[
+                    {consumption_id: [stored_usage_rows[-1]]},
+                    {cost_id: [stored_cost_rows[-1]]},
+                ],
+            ),
+            patch.object(
+                coord_mod, "statistics_during_period", side_effect=fake_period_stats
+            ),
+            patch.object(coord_mod, "async_add_external_statistics", add_mock),
+        ):
+            data = asyncio.run(coord.async_refresh())
+
+        # Gap detected -> did NOT skip despite last_start_ts already being 13:00 CET
+        api.get_hourly_usage.assert_called_once()
+        api.get_hourly_cost.assert_called_once()
+        self.assertEqual(add_mock.call_count, 2)
+
+        usage_written = add_mock.call_args_list[0].args[2]
+        cost_written = add_mock.call_args_list[1].args[2]
+
+        # Only rows from missing 07:00 CET (06:00 UTC) through 13:00 CET (12:00 UTC) rewritten
+        self.assertEqual(usage_written[0]["start"], missing_local.astimezone(UTC))
+        self.assertEqual(
+            usage_written[-1]["start"], last_completed_local.astimezone(UTC)
+        )
+        # 06:00 CET was sum=11.0; +1.2 kWh at 07:00 CET -> 12.2, +2.5 at 08:00 CET -> 14.7
+        self.assertEqual(usage_written[0]["sum"], 12.2)
+        self.assertEqual(usage_written[1]["sum"], 14.7)
+        self.assertEqual(usage_written[-1]["sum"], round(usage_sum + 1.2, 6))
+
+        self.assertEqual(cost_written[0]["start"], missing_local.astimezone(UTC))
+        self.assertEqual(cost_written[-1]["start"], last_completed_local.astimezone(UTC))
+        self.assertEqual(cost_written[-1]["sum"], round(cost_sum + 1.8, 6))
+
+        # Yesterday (2026-12-06, 05:00-23:00 in window): 17 * 1.0 + 08:00 (2.5) + 07:00 (1.2) = 20.7 kWh
+        self.assertEqual(data.yesterday_date, date(2026, 12, 6))
+        self.assertEqual(data.yesterday_usage_kwh, 20.7)
+
+    def test_reconciles_revised_hour_and_appends_new_hour_in_7_day_window(self) -> None:
+        hass = HomeAssistant()
+        api = MagicMock()
+        api.check_auth.return_value = True
+
+        # 2026-12-07 14:30 CET; LTS stored continuously up to 12:00 CET (13:00 CET is new)
+        fixed_now = datetime(2026, 12, 7, 14, 30, tzinfo=STOCKHOLM)
+        start_local = datetime(2026, 11, 29, 23, 0, tzinfo=STOCKHOLM)
+        revised_local = datetime(2026, 12, 4, 10, 0, tzinfo=STOCKHOLM)
+        last_stored_local = datetime(2026, 12, 7, 12, 0, tzinfo=STOCKHOLM)
+        new_completed_local = datetime(2026, 12, 7, 13, 0, tzinfo=STOCKHOLM)
+
+        stored_rows: list[dict] = []
+        api_usage_data: dict[str, dict] = {}
+        running_sum = 100.0
+        cur_local = start_local
+        idx = 0
+        while cur_local <= new_completed_local:
+            cur_utc = cur_local.astimezone(UTC)
+            localtime_str = cur_local.strftime("%Y-%m-%d %H:%M")
+            if cur_local <= last_stored_local:
+                running_sum = round(running_sum + 1.0, 6)
+                stored_rows.append({"start": cur_utc, "sum": running_sum})
+            usage_wh = 1750 if cur_local == revised_local else 1000
+            api_usage_data[str(idx)] = {"localtime": localtime_str, "usage": usage_wh}
+            idx += 1
+            cur_local = (cur_utc + timedelta(hours=1)).astimezone(STOCKHOLM)
+
+        requested_ranges: list[tuple[date, date]] = []
+
+        def fake_get_usage(start: date, end: date):
+            requested_ranges.append((start, end))
+            return api_usage_data
+
+        api.get_hourly_usage.side_effect = fake_get_usage
+        api.get_hourly_cost.return_value = {}
+
+        consumption_id = "greenely_energy:42_electricity_consumption"
+        cost_id = "greenely_energy:42_electricity_cost"
+
+        coord = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass,
+            api=api,
+            facility_id="42",
+            backfill_days=365,
+        )
+        add_mock = MagicMock()
+
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(
+                coord_mod,
+                "get_last_statistics",
+                side_effect=[
+                    {consumption_id: [stored_rows[-1]]},
+                    {cost_id: []},
+                ],
+            ),
+            patch.object(
+                coord_mod,
+                "statistics_during_period",
+                return_value={consumption_id: stored_rows},
+            ),
+            patch.object(coord_mod, "async_add_external_statistics", add_mock),
+        ):
+            asyncio.run(coord.async_refresh())
+
+        # Lookback window anchors strictly before 2026-11-30 00:00 CET -> 2026-11-29
+        self.assertEqual(requested_ranges, [(date(2026, 11, 29), date(2026, 12, 8))])
+
+        add_mock.assert_called_once()
+        written = add_mock.call_args.args[2]
+        self.assertEqual(written[0]["start"], revised_local.astimezone(UTC))
+        self.assertEqual(written[-1]["start"], new_completed_local.astimezone(UTC))
+        # Stored running_sum at last_stored_local got +0.75 from revision plus +1.0 for 13:00
+        self.assertEqual(written[-1]["sum"], round(running_sum + 1.75, 6))
+
+    def test_reconcile_falls_back_to_append_only_when_period_stats_unavailable(
+        self,
+    ) -> None:
+        hass = HomeAssistant()
+        api = MagicMock()
+        api.check_auth.return_value = True
+
+        fixed_now = datetime(2026, 12, 7, 14, 30, tzinfo=STOCKHOLM)
+        last_stored_utc = datetime(2026, 12, 7, 11, 0, tzinfo=UTC)
+        new_utc = datetime(2026, 12, 7, 12, 0, tzinfo=UTC)
+
+        requested_ranges: list[tuple[date, date]] = []
+
+        def fake_get_usage(start: date, end: date):
+            requested_ranges.append((start, end))
+            return {
+                "0": {"localtime": "2026-12-07 12:00", "usage": 1000},
+                "1": {"localtime": "2026-12-07 13:00", "usage": 1500},
+            }
+
+        api.get_hourly_usage.side_effect = fake_get_usage
+        api.get_hourly_cost.return_value = {}
+
+        consumption_id = "greenely_energy:42_electricity_consumption"
+        coord = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass,
+            api=api,
+            facility_id="42",
+            backfill_days=365,
+        )
+        add_mock = MagicMock()
+
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(
+                coord_mod,
+                "get_last_statistics",
+                side_effect=[
+                    {consumption_id: [{"start": last_stored_utc, "sum": 50.0}]},
+                    {},
+                ],
+            ),
+            patch.object(coord_mod, "statistics_during_period", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics", add_mock),
+        ):
+            asyncio.run(coord.async_refresh())
+
+        # Falls back to last_local_date - 1 day
+        self.assertEqual(requested_ranges, [(date(2026, 12, 6), date(2026, 12, 8))])
+        add_mock.assert_called_once()
+        written = add_mock.call_args.args[2]
+        self.assertEqual(len(written), 1)
+        self.assertEqual(written[0]["start"], new_utc)
+        self.assertEqual(written[0]["sum"], 51.5)
 
     def test_failed_chunk_raises_update_failed_without_partial_write(self) -> None:
         hass = HomeAssistant()

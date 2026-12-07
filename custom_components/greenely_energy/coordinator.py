@@ -44,14 +44,19 @@ from .statistics import (
     DEFAULT_CURRENCY,
     ENERGY_SCALE_DIVISOR,
     MAX_FETCH_CHUNK_DAYS,
+    RECONCILE_LOOKBACK_DAYS,
     STATISTICS_UPDATE_INTERVAL,
     GreenelyStatisticsData,
-    extract_last_stat,
     build_cost_metadata,
     build_energy_metadata,
+    build_reconciled_statistic_data,
     build_statistic_data,
+    extract_hourly_sums,
+    extract_last_stat,
+    has_hourly_gap,
     make_statistic_id,
     parse_hourly_entries,
+    select_reconcile_window,
     sum_entries_for_local_date,
 )
 
@@ -384,6 +389,9 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         # dt_utc < current_hour_utc so in-progress/future hours are never written.
         end_date = local_today + timedelta(days=1)
 
+        window_sums: list[tuple[int, float]] = []
+        can_reconcile = False
+
         if last_start_ts is None:
             start_date = local_today - timedelta(days=self._backfill_days)
             _LOGGER.info(
@@ -394,18 +402,51 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
                 end_date,
             )
         else:
+            last_local_date = datetime.fromtimestamp(last_start_ts, tz=local_tz).date()
+            reconcile_local_date = (
+                min(last_local_date, local_today)
+                - timedelta(days=RECONCILE_LOOKBACK_DAYS)
+            )
+            reconcile_start_utc = datetime(
+                reconcile_local_date.year,
+                reconcile_local_date.month,
+                reconcile_local_date.day,
+                tzinfo=local_tz,
+            ).astimezone(UTC)
+            existing_period = await get_instance(self.hass).async_add_executor_job(
+                statistics_during_period,
+                self.hass,
+                reconcile_start_utc - timedelta(days=1),
+                None,
+                {statistic_id},
+                "hour",
+                None,
+                {"sum"},
+            )
+            window_sums = select_reconcile_window(
+                extract_hourly_sums(existing_period, statistic_id),
+                int(reconcile_start_utc.timestamp()),
+            )
+            can_reconcile = bool(window_sums) and window_sums[-1][0] >= last_start_ts
+            has_gap = can_reconcile and has_hourly_gap(window_sums)
+
             next_expected_utc = datetime.fromtimestamp(
                 last_start_ts, tz=UTC
             ) + timedelta(hours=1)
-            if next_expected_utc >= current_hour_utc:
+            if next_expected_utc >= current_hour_utc and not has_gap:
                 _LOGGER.debug(
                     "Greenely statistics for %s are already up to date through %s",
                     statistic_id,
                     current_hour_utc - timedelta(hours=1),
                 )
                 return None
-            last_local_date = datetime.fromtimestamp(last_start_ts, tz=local_tz).date()
-            start_date = last_local_date - timedelta(days=1)
+
+            if can_reconcile:
+                start_date = datetime.fromtimestamp(
+                    window_sums[0][0], tz=local_tz
+                ).date()
+            else:
+                start_date = last_local_date - timedelta(days=1)
 
         entries = await self._async_fetch_chunked_hourly(
             fetch_fn=fetch_fn,
@@ -417,9 +458,14 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
             allow_negative=allow_negative,
         )
 
-        stats = build_statistic_data(
-            entries, last_start_ts, last_sum, max_start_utc=current_hour_utc
-        )
+        if can_reconcile:
+            stats = build_reconciled_statistic_data(
+                entries, window_sums, max_start_utc=current_hour_utc
+            )
+        else:
+            stats = build_statistic_data(
+                entries, last_start_ts, last_sum, max_start_utc=current_hour_utc
+            )
         if not stats:
             _LOGGER.debug("No new finalized hourly entries found for %s", statistic_id)
             return entries
