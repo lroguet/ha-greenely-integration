@@ -5,6 +5,16 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.2] - 2026-12-08
+
+### Added
+- Dedicated automation and helper guide in `documentation/automations.md`, including an optimal appliance start template helper (dishwasher cycle finishing before 06:00 using quarter-hourly prices), threshold-free `price_level` automations, and `greenely_energy.get_prices` examples.
+- GitHub Actions release workflow (`.github/workflows/release.yaml`) that automatically builds and attaches `greenely_energy.zip` to published GitHub Releases (with `workflow_dispatch` support for backfilling existing tags).
+
+### Changed
+- Enabled `zip_release` (`greenely_energy.zip`) and `hide_default_branch` in `hacs.json` so Home Assistant Marketplace installs from the release ZIP asset and tracks release download counts.
+- Moved automation examples out of `documentation/dashboards.md` into `documentation/automations.md` and updated links in `README.md`.
+
 ## [1.3.1] - 2026-12-07
 
 ### Fixed
