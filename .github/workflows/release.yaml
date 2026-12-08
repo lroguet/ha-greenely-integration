@@ -1,27 +1,44 @@
-name: Build and upload release ZIP
+name: Build and draft release with ZIP
 
 permissions:
   contents: write
 
 on:
-  release:
-    types: [published]
+  push:
+    tags:
+      - "v*"
   workflow_dispatch:
     inputs:
       tag:
-        description: "Existing release tag to attach the ZIP asset to (e.g. v1.3.1)"
+        description: "Existing tag to build a draft release for (e.g. v1.3.3)"
         required: true
         type: string
 
 jobs:
   release:
-    name: Build and upload greenely_energy.zip
+    name: Build greenely_energy.zip and create draft release
     runs-on: ubuntu-latest
     steps:
       - name: Checkout release tag
         uses: actions/checkout@v6
         with:
-          ref: ${{ github.event.release.tag_name || inputs.tag }}
+          ref: ${{ inputs.tag || github.ref_name }}
+
+      - name: Verify manifest version matches tag
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import json, os, sys
+          tag = os.environ["TAG"]
+          expected = tag.removeprefix("v")
+          manifest = json.load(open("custom_components/greenely_energy/manifest.json", encoding="utf-8"))
+          actual = manifest["version"]
+          if actual != expected:
+              print(f"manifest.json version ({actual}) does not match tag ({tag})", file=sys.stderr)
+              sys.exit(1)
+          print(f"Verified manifest.json version == {actual}")
+          PY
 
       - name: Build integration ZIP
         working-directory: custom_components/greenely_energy
@@ -32,8 +49,41 @@ jobs:
       - name: Verify ZIP contents
         run: unzip -l "$GITHUB_WORKSPACE/greenely_energy.zip"
 
-      - name: Upload ZIP asset to release
+      - name: Extract release notes from CHANGELOG.md
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          python3 - <<'PY'
+          import os, re
+          from pathlib import Path
+          version = os.environ["TAG"].removeprefix("v")
+          text = Path("CHANGELOG.md").read_text(encoding="utf-8")
+          pattern = rf"^## \[{re.escape(version)}\][^\n]*\n(.*?)(?=^## \[|\Z)"
+          match = re.search(pattern, text, flags=re.MULTILINE | re.DOTALL)
+          if match and match.group(1).strip():
+              Path(os.environ["GITHUB_WORKSPACE"], "release_notes.md").write_text(
+                  match.group(1).strip() + "\n", encoding="utf-8"
+              )
+              print(f"Extracted release notes for {version}")
+          else:
+              print(f"No CHANGELOG.md entry found for {version}; will fall back to --generate-notes")
+          PY
+
+      - name: Create draft release with ZIP asset
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-          TAG: ${{ github.event.release.tag_name || inputs.tag }}
-        run: gh release upload "$TAG" "$GITHUB_WORKSPACE/greenely_energy.zip" --clobber
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if [ -f "$GITHUB_WORKSPACE/release_notes.md" ]; then
+            gh release create "$TAG" "$GITHUB_WORKSPACE/greenely_energy.zip" \
+              --draft \
+              --verify-tag \
+              --title "$TAG" \
+              --notes-file "$GITHUB_WORKSPACE/release_notes.md"
+          else
+            gh release create "$TAG" "$GITHUB_WORKSPACE/greenely_energy.zip" \
+              --draft \
+              --verify-tag \
+              --title "$TAG" \
+              --generate-notes
+          fi
