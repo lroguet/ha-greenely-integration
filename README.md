@@ -109,7 +109,7 @@ Alongside it, `sensor.greenely_energy_price_level` classifies the current hour i
 
 If your tariff or automations need 15-minute resolution, enable `sensor.greenely_energy_quarter_hourly_prices` and `sensor.greenely_energy_quarter_hourly_price_level` (disabled by default) on the device page under **Settings → Devices & Services → Greenely Energy**. Both hourly and 15-minute schedules can also be queried directly in automations and scripts with `greenely_energy.get_prices`.
 
-See [documentation/dashboards.md](documentation/dashboards.md) for built-in dashboard cards, template sensors, automation examples, and `greenely_energy.get_prices` parameters.
+See [documentation/dashboards.md](documentation/dashboards.md) for built-in dashboard cards and template sensors, and [documentation/automations.md](documentation/automations.md) for appliance-scheduling helpers, automation examples, and `greenely_energy.get_prices` parameters.
 
 ## Removal
 To remove **Greenely Energy** from Home Assistant:
