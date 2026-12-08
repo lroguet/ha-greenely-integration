@@ -1,0 +1,39 @@
+name: Build and upload release ZIP
+
+permissions:
+  contents: write
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Existing release tag to attach the ZIP asset to (e.g. v1.3.1)"
+        required: true
+        type: string
+
+jobs:
+  release:
+    name: Build and upload greenely_energy.zip
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout release tag
+        uses: actions/checkout@v6
+        with:
+          ref: ${{ github.event.release.tag_name || inputs.tag }}
+
+      - name: Build integration ZIP
+        working-directory: custom_components/greenely_energy
+        run: >
+          zip -r "$GITHUB_WORKSPACE/greenely_energy.zip" .
+          -x "*__pycache__*" "*.pyc" "*.DS_Store"
+
+      - name: Verify ZIP contents
+        run: unzip -l "$GITHUB_WORKSPACE/greenely_energy.zip"
+
+      - name: Upload ZIP asset to release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ github.event.release.tag_name || inputs.tag }}
+        run: gh release upload "$TAG" "$GITHUB_WORKSPACE/greenely_energy.zip" --clobber
