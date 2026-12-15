@@ -38,12 +38,13 @@ class TestGreenelyApi(unittest.TestCase):
         client = api_mod.GreenelyApi("user@example.com", "secret")
         client.set_facility_id("555")
 
-        # 401 on login -> GreenelyAuthError (and check_auth returns False)
+        # 401 on login -> GreenelyAuthError
         unauth = MagicMock(status_code=401, text="Unauthorized")
-        with patch.object(api_mod.httpx, "post", return_value=unauth):
-            with self.assertRaises(api_mod.GreenelyAuthError):
-                client.ensure_auth()
-            self.assertFalse(client.check_auth())
+        with (
+            patch.object(api_mod.httpx, "post", return_value=unauth),
+            self.assertRaises(api_mod.GreenelyAuthError),
+        ):
+            client.ensure_auth()
 
         # 503 on login -> GreenelyConnectionError (not auth error)
         unavailable = MagicMock(status_code=503, text="Service Unavailable")
@@ -245,6 +246,127 @@ class TestGreenelyApi(unittest.TestCase):
         self.assertTrue(
             mock_get.call_args_list[1].args[0].endswith("resolution=hourly&unit=currency")
         )
+
+    def test_api_errors_log_at_debug_not_warning_or_error(self) -> None:
+        client = api_mod.GreenelyApi("user@example.com", "secret")
+        client.set_facility_id("555")
+        client._jwt = f"JWT {_make_jwt(int(time.time()) + 3600)}"
+        client._headers["Authorization"] = client._jwt
+
+        server_err = MagicMock(
+            status_code=503, text="Service Unavailable", reason_phrase="Service Unavailable"
+        )
+        with self.assertNoLogs("custom_components.greenely_energy.api", level="WARNING"):
+            with patch.object(
+                api_mod.httpx, "get", side_effect=api_mod.httpx.HTTPError("timeout")
+            ):
+                self.assertIsNone(client._raw_get("https://api2.greenely.com/v1/test"))
+
+            with patch.object(client, "_get", return_value=server_err):
+                self.assertIsNone(client.get_monthly_cost(date(2026, 11, 29)))
+                self.assertIsNone(client.get_spot_price(date(2026, 11, 29)))
+                self.assertIsNone(
+                    client.get_hourly_usage(date(2026, 11, 28), date(2026, 11, 29))
+                )
+                self.assertIsNone(
+                    client.get_hourly_cost(date(2026, 11, 28), date(2026, 11, 29))
+                )
+                self.assertIsNone(client.get_facility_id())
+                self.assertIsNone(client.get_facility_ids())
+
+            with (
+                patch.object(
+                    api_mod.httpx, "post", side_effect=api_mod.httpx.HTTPError("down")
+                ),
+                self.assertRaises(api_mod.GreenelyConnectionError),
+            ):
+                client._login_unlocked()
+
+            with (
+                patch.object(api_mod.httpx, "post", return_value=server_err),
+                self.assertRaises(api_mod.GreenelyConnectionError),
+            ):
+                client._login_unlocked()
+
+    def test_jwt_is_expiring_edge_cases(self) -> None:
+        self.assertFalse(api_mod._jwt_is_expiring(""))
+        self.assertFalse(api_mod._jwt_is_expiring("   "))
+        self.assertFalse(api_mod._jwt_is_expiring("not-three-segments"))
+        self.assertFalse(api_mod._jwt_is_expiring("a.!!!.c"))
+
+        list_payload = base64.urlsafe_b64encode(b'["not-a-dict"]').decode().rstrip("=")
+        self.assertFalse(api_mod._jwt_is_expiring(f"JWT a.{list_payload}.c"))
+
+        bool_exp = base64.urlsafe_b64encode(b'{"exp": true}').decode().rstrip("=")
+        self.assertFalse(api_mod._jwt_is_expiring(f"JWT a.{bool_exp}.c"))
+
+        str_exp = base64.urlsafe_b64encode(b'{"exp": "soon"}').decode().rstrip("=")
+        self.assertFalse(api_mod._jwt_is_expiring(f"JWT a.{str_exp}.c"))
+
+    def test_api_facilities_and_auth_additional_paths(self) -> None:
+        client = api_mod.GreenelyApi("user@example.com", "secret")
+
+        # Login with default facility_id="primary" fetches primary facility id
+        ok_login = MagicMock(status_code=200)
+        ok_login.json.return_value = {"jwt": _make_jwt(int(time.time()) + 3600)}
+        with (
+            patch.object(api_mod.httpx, "post", return_value=ok_login),
+            patch.object(client, "get_facility_id", return_value="777") as mock_fid,
+        ):
+            client.ensure_auth()
+        mock_fid.assert_called_once()
+
+        # _get proactively calls ensure_auth when JWT is missing
+        fresh_client = api_mod.GreenelyApi("user@example.com", "secret")
+        ok_resp = MagicMock(status_code=200)
+        with (
+            patch.object(fresh_client, "ensure_auth") as mock_ensure,
+            patch.object(fresh_client, "_raw_get", return_value=ok_resp),
+        ):
+            self.assertIs(fresh_client._get("https://api2.greenely.com/v1/test"), ok_resp)
+        mock_ensure.assert_called_once()
+
+        # force_check=True handles both HTTP 200 and network failure (None)
+        ok_check = MagicMock(status_code=200)
+        with (
+            patch.object(client, "_raw_get", return_value=ok_check),
+            patch.object(api_mod.httpx, "post") as mock_post,
+        ):
+            client.ensure_auth(force_check=True)
+        mock_post.assert_not_called()
+
+        with (
+            patch.object(client, "_raw_get", return_value=None),
+            self.assertRaises(api_mod.GreenelyConnectionError),
+        ):
+            client.ensure_auth(force_check=True)
+
+        # get_facility_id: empty list -> None, non-primary fallback -> first facility, None response -> None
+        empty_resp = MagicMock(status_code=200)
+        empty_resp.json.return_value = {"data": []}
+        with patch.object(client, "_get", return_value=empty_resp):
+            self.assertIsNone(client.get_facility_id())
+
+        non_primary_resp = MagicMock(status_code=200)
+        non_primary_resp.json.return_value = {
+            "data": [{"id": 333, "is_primary": False}, {"id": 444}]
+        }
+        with patch.object(client, "_get", return_value=non_primary_resp):
+            self.assertEqual(client.get_facility_id(), "333")
+            self.assertEqual(
+                client.get_facility_ids(),
+                [{"id": 333, "is_primary": False}, {"id": 444}],
+            )
+
+        with patch.object(client, "_get", return_value=None):
+            self.assertIsNone(client.get_facility_id())
+            self.assertIsNone(client.get_facility_ids())
+            self.assertIsNone(
+                client.get_hourly_usage(date(2026, 11, 28), date(2026, 11, 29))
+            )
+            self.assertIsNone(
+                client.get_hourly_cost(date(2026, 11, 28), date(2026, 11, 29))
+            )
 
 
 if __name__ == "__main__":

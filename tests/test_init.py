@@ -255,6 +255,49 @@ class TestInit(unittest.TestCase):
         ):
             asyncio.run(init_mod.async_setup_entry(hass, stats_fail_entry))
 
+    def test_update_options_and_unload_edge_cases(self) -> None:
+        hass = HomeAssistant()
+        hass.config_entries = MagicMock()
+        hass.config_entries.async_reload = AsyncMock()
+
+        entry = types.SimpleNamespace(entry_id="entry_reload", runtime_data=None)
+        asyncio.run(init_mod.async_update_options(hass, entry))
+        hass.config_entries.async_reload.assert_awaited_once_with("entry_reload")
+
+        # Unload returns False -> skips coordinator shutdown
+        stats_coord = MagicMock(async_shutdown=AsyncMock())
+        prices_coord = MagicMock(async_shutdown=AsyncMock())
+        entry.runtime_data = init_mod.GreenelyData(
+            api=MagicMock(),
+            facility_id="123",
+            statistics_coordinator=stats_coord,
+            prices_coordinator=prices_coord,
+        )
+        hass.config_entries.async_unload_platforms = AsyncMock(return_value=False)
+        self.assertFalse(asyncio.run(init_mod.async_unload_entry(hass, entry)))
+        stats_coord.async_shutdown.assert_not_awaited()
+        prices_coord.async_shutdown.assert_not_awaited()
+
+        # Unload with only prices coordinator enabled (statistics_coordinator is None)
+        entry.runtime_data = init_mod.GreenelyData(
+            api=MagicMock(),
+            facility_id="123",
+            statistics_coordinator=None,
+            prices_coordinator=prices_coord,
+        )
+        hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
+        self.assertTrue(asyncio.run(init_mod.async_unload_entry(hass, entry)))
+        prices_coord.async_shutdown.assert_awaited_once()
+
+        # Unload with neither coordinator enabled
+        entry.runtime_data = init_mod.GreenelyData(
+            api=MagicMock(),
+            facility_id="123",
+            statistics_coordinator=None,
+            prices_coordinator=None,
+        )
+        self.assertTrue(asyncio.run(init_mod.async_unload_entry(hass, entry)))
+
 
 if __name__ == "__main__":
     unittest.main()

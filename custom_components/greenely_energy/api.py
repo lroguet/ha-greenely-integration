@@ -91,7 +91,7 @@ class GreenelyApi:
                 url, headers=dict(self._headers), timeout=DEFAULT_TIMEOUT
             )
         except httpx.HTTPError as err:
-            _LOGGER.error("HTTP error fetching %s: %s", url, err)
+            _LOGGER.debug("HTTP error fetching %s: %s", url, err)
             return None
 
     def _get(self, url: str) -> httpx.Response | None:
@@ -129,7 +129,7 @@ class GreenelyApi:
         if response is not None and response.status_code == httpx.codes.ok:
             return response.json().get("data", {})
         if response is not None:
-            _LOGGER.error("Failed to get monthly cost data, %s", response.text)
+            _LOGGER.debug("Failed to get monthly cost data, %s", response.text)
         return None
 
     def get_spot_price(
@@ -149,7 +149,7 @@ class GreenelyApi:
         if response is not None and response.status_code == httpx.codes.ok:
             return response.json()
         if response is not None:
-            _LOGGER.error("Failed to get spot price data, %s", response.text)
+            _LOGGER.debug("Failed to get spot price data, %s", response.text)
         return None
 
     def get_hourly_usage(
@@ -166,7 +166,7 @@ class GreenelyApi:
         if response is not None and response.status_code == httpx.codes.ok:
             return response.json().get("data", {})
         if response is not None:
-            _LOGGER.error("Failed to fetch hourly usage data, %s", response.text)
+            _LOGGER.debug("Failed to fetch hourly usage data, %s", response.text)
         return None
 
     def get_hourly_cost(
@@ -187,7 +187,7 @@ class GreenelyApi:
             last_response = response
 
         if last_response is not None:
-            _LOGGER.error("Failed to fetch hourly cost data, %s", last_response.text)
+            _LOGGER.debug("Failed to fetch hourly cost data, %s", last_response.text)
         return None
 
     def get_facility_id(self) -> str | None:
@@ -196,7 +196,7 @@ class GreenelyApi:
         if result is not None and result.status_code == httpx.codes.ok:
             data = result.json().get("data", [])
             if not data:
-                _LOGGER.error("No facilities returned by Greenely API")
+                _LOGGER.debug("No facilities returned by Greenely API")
                 return None
             facility = next((f for f in data if f.get("is_primary") is True), None)
             if facility is None:
@@ -208,7 +208,7 @@ class GreenelyApi:
             _LOGGER.debug("Fetched facility id %s", self._facility_id)
             return self._facility_id
         if result is not None:
-            _LOGGER.error("Failed to fetch facility id %s", result.reason_phrase)
+            _LOGGER.debug("Failed to fetch facility id %s", result.reason_phrase)
         return None
 
     def get_facility_ids(self) -> list[dict[str, Any]] | None:
@@ -217,7 +217,7 @@ class GreenelyApi:
         if result is not None and result.status_code == httpx.codes.ok:
             return result.json().get("data", [])
         if result is not None:
-            _LOGGER.error("Failed to fetch facility ids %s", result)
+            _LOGGER.debug("Failed to fetch facility ids %s", result)
         return None
 
     def ensure_auth(self, force_check: bool = False) -> None:
@@ -250,23 +250,6 @@ class GreenelyApi:
             )
             self._login_unlocked()
 
-    def check_auth(self) -> bool:
-        """Check whether the JWT is valid, logging in if needed."""
-        try:
-            self.ensure_auth()
-        except GreenelyApiError:
-            return False
-        return True
-
-    def login(self) -> bool:
-        """Login to the Greenely API."""
-        with self._auth_lock:
-            try:
-                self._login_unlocked()
-            except GreenelyApiError:
-                return False
-            return True
-
     def _login_unlocked(self) -> None:
         """Login to the Greenely API (caller must hold self._auth_lock)."""
         login_info = {"email": self._email, "password": self._password}
@@ -278,7 +261,7 @@ class GreenelyApi:
                 timeout=DEFAULT_TIMEOUT,
             )
         except httpx.HTTPError as err:
-            _LOGGER.error("HTTP error during Greenely login: %s", err)
+            _LOGGER.debug("HTTP error during Greenely login: %s", err)
             raise GreenelyConnectionError(
                 f"HTTP error during Greenely login: {err}"
             ) from err
@@ -294,7 +277,9 @@ class GreenelyApi:
                 _LOGGER.debug("Facility id is %s", self._facility_id)
             return
 
-        _LOGGER.error("Greenely login failed (%s): %s", login_result.status_code, login_result.text)
+        _LOGGER.debug(
+            "Greenely login failed (%s): %s", login_result.status_code, login_result.text
+        )
         if login_result.status_code in AUTH_ERROR_STATUS_CODES:
             self._jwt = ""
             self._headers["Authorization"] = ""

@@ -898,6 +898,133 @@ class TestPricesCoordinator(unittest.TestCase):
         self.assertEqual(rolled_dec7.hourly_slots_previous_day, [])
         self.assertEqual(rolled_dec7.quarter_hourly_slots_previous_day, [])
 
+    def test_prices_coordinator_logs_once_on_degraded_outage_and_recovery(self) -> None:
+        hass = HomeAssistant()
+        api = MagicMock()
+        today_payload = _make_day_spot_payload(date(2026, 11, 29), base_price=100000)
+        tomorrow_payload = _make_day_spot_payload(
+            date(2026, 11, 30), base_price=90000, key_offset=100
+        )
+        api.get_spot_price.return_value = {"data": today_payload}
+        api.get_monthly_cost.return_value = {"0": {"cost": 5000000}}
+        coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
+
+        with patch.object(
+            coord_mod.dt_util,
+            "now",
+            return_value=datetime(2026, 11, 29, 10, 15, tzinfo=STOCKHOLM),
+        ):
+            asyncio.run(coord.async_refresh())
+
+        # First degraded poll at 13:20 -> logs 1 warning for spot, 1 for monthly cost
+        api.get_spot_price.return_value = None
+        api.get_monthly_cost.return_value = None
+        with (
+            patch.object(
+                coord_mod.dt_util,
+                "now",
+                return_value=datetime(2026, 11, 29, 13, 20, tzinfo=STOCKHOLM),
+            ),
+            self.assertLogs(
+                "custom_components.greenely_energy.coordinator", level="WARNING"
+            ) as cm_warn,
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertEqual(len(cm_warn.output), 2)
+
+        # Subsequent failed polls while still unavailable -> no repeated warnings
+        with (
+            patch.object(
+                coord_mod.dt_util,
+                "now",
+                return_value=datetime(2026, 11, 29, 14, 25, tzinfo=STOCKHOLM),
+            ),
+            self.assertNoLogs(
+                "custom_components.greenely_energy.coordinator", level="WARNING"
+            ),
+        ):
+            asyncio.run(coord.async_refresh())
+
+        # Recovery poll at 15:30 -> logs 2 INFO recovery messages (spot + monthly cost)
+        api.get_spot_price.return_value = {
+            "data": {**today_payload, **tomorrow_payload}
+        }
+        api.get_monthly_cost.return_value = {"0": {"cost": 6000000}}
+        with (
+            patch.object(
+                coord_mod.dt_util,
+                "now",
+                return_value=datetime(2026, 11, 29, 15, 30, tzinfo=STOCKHOLM),
+            ),
+            self.assertLogs(
+                "custom_components.greenely_energy.coordinator", level="INFO"
+            ) as cm_info,
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertEqual(len(cm_info.output), 2)
+
+        # Healthy poll after recovery -> no INFO/WARNING logs
+        with (
+            patch.object(
+                coord_mod.dt_util,
+                "now",
+                return_value=datetime(2026, 11, 29, 16, 35, tzinfo=STOCKHOLM),
+            ),
+            self.assertNoLogs(
+                "custom_components.greenely_energy.coordinator", level="INFO"
+            ),
+        ):
+            asyncio.run(coord.async_refresh())
+
+    def test_prices_coordinator_midnight_refresh_and_connection_error_without_fallback(
+        self,
+    ) -> None:
+        hass = HomeAssistant()
+        api = MagicMock()
+        today_payload = _make_day_spot_payload(date(2026, 11, 29), base_price=100000)
+        tomorrow_payload = _make_day_spot_payload(
+            date(2026, 11, 30), base_price=90000, key_offset=100
+        )
+        api.get_spot_price.return_value = {
+            "data": {**today_payload, **tomorrow_payload}
+        }
+        api.get_monthly_cost.return_value = {"0": {"cost": 5000000}}
+        coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
+
+        with patch.object(
+            coord_mod.dt_util,
+            "now",
+            return_value=datetime(2026, 11, 29, 15, 0, tzinfo=STOCKHOLM),
+        ):
+            asyncio.run(coord.async_refresh())
+
+        # Local midnight boundary rolls next_day (Nov 30) into current_day,
+        # while _last_spot_price_date is still Nov 29 -> _should_fetch_spot_prices returns True
+        with patch.object(
+            coord_mod.dt_util,
+            "now",
+            return_value=datetime(2026, 11, 30, 0, 0, 1, tzinfo=STOCKHOLM),
+        ):
+            coord._handle_price_boundary(datetime(2026, 11, 30, 0, 0, 1, tzinfo=STOCKHOLM))
+        self.assertTrue(
+            coord._should_fetch_spot_prices(
+                datetime(2026, 11, 30, 0, 15, tzinfo=STOCKHOLM)
+            )
+        )
+
+        # Two days later (Dec 1) cached data has no schedule for Dec 1 -> ConnectionError raises UpdateFailed
+        api.get_spot_price.side_effect = api_mod.GreenelyConnectionError("offline")
+        with (
+            patch.object(
+                coord_mod.dt_util,
+                "now",
+                return_value=datetime(2026, 12, 1, 0, 15, tzinfo=STOCKHOLM),
+            ),
+            self.assertRaises(UpdateFailed),
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertFalse(coord.last_update_success)
+
 
 if __name__ == "__main__":
     unittest.main()

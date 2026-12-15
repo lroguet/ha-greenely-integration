@@ -118,6 +118,44 @@ class TestStatisticsHelpers(unittest.TestCase):
             4.9,
         )
 
+    def test_timestamp_helpers_and_parse_hourly_entries_defensive_cases(self) -> None:
+        self.assertIsNone(stats_mod._parse_epoch_value(True))
+        self.assertEqual(
+            stats_mod._parse_epoch_value(1700000000),
+            datetime.fromtimestamp(1700000000, tz=UTC),
+        )
+        self.assertEqual(
+            stats_mod._parse_epoch_value(1700000000000),
+            datetime.fromtimestamp(1700000000, tz=UTC),
+        )
+        self.assertIsNone(stats_mod._parse_epoch_value(12345))
+
+        self.assertIsNone(stats_mod._parse_aware_iso("   "))
+        self.assertIsNone(stats_mod._parse_aware_iso("2026-11-27T12:00:00"))
+
+        self.assertIsNone(stats_mod._parse_naive_localtime(123))
+        self.assertIsNone(stats_mod._parse_naive_localtime("not-a-date"))
+
+        # Invalid top-level response type -> empty list
+        self.assertEqual(
+            stats_mod.parse_hourly_entries("unexpected", "usage", STOCKHOLM),  # type: ignore[arg-type]
+            [],
+        )
+
+        # List payload with defensive edge cases
+        list_payload = [
+            "not-a-dict",
+            {"localtime": "bad-date", "usage": 1000},
+            {"localtime": "2026-11-27 12:30", "usage": 1000},  # non-hourly
+            {"localtime": "2026-11-27 13:00", "usage": "bad-number"},
+            {"localtime": "2026-11-27 14:00", "usage": -500},  # negative skipped
+            {"localtime": "2026-11-27 15:00", "usage": 1200},
+        ]
+        self.assertEqual(
+            stats_mod.parse_hourly_entries(list_payload, "usage", STOCKHOLM),
+            [(datetime(2026, 11, 27, 14, 0, tzinfo=UTC), 1.2)],
+        )
+
     def test_parse_hourly_entries_epoch_and_iso_utc_keys(self) -> None:
         ts1 = int(datetime(2026, 10, 25, 0, 0, tzinfo=UTC).timestamp())
         ts2 = int(datetime(2026, 10, 25, 1, 0, tzinfo=UTC).timestamp())
@@ -481,7 +519,6 @@ class TestStatisticsCoordinator(unittest.TestCase):
     def test_initial_chunked_backfill_yesterday_total_and_up_to_date_skip(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.check_auth.return_value = True
 
         requested_chunks: list[tuple[date, date]] = []
 
@@ -594,7 +631,6 @@ class TestStatisticsCoordinator(unittest.TestCase):
     def test_reconciles_delayed_missing_hour_when_latest_hour_is_caught_up(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.check_auth.return_value = True
 
         # Scenario: 2026-12-07 14:30 CET. Yesterday 07:00-08:00 CET was missing until now,
         # while 08:00 CET onward and today's completed hours (up to 13:00 CET) are already in LTS.
@@ -698,7 +734,6 @@ class TestStatisticsCoordinator(unittest.TestCase):
     def test_reconciles_revised_hour_and_appends_new_hour_in_7_day_window(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.check_auth.return_value = True
 
         # 2026-12-07 14:30 CET; LTS stored continuously up to 12:00 CET (13:00 CET is new)
         fixed_now = datetime(2026, 12, 7, 14, 30, tzinfo=STOCKHOLM)
@@ -777,7 +812,6 @@ class TestStatisticsCoordinator(unittest.TestCase):
     ) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.check_auth.return_value = True
 
         fixed_now = datetime(2026, 12, 7, 14, 30, tzinfo=STOCKHOLM)
         last_stored_utc = datetime(2026, 12, 7, 11, 0, tzinfo=UTC)
@@ -830,7 +864,6 @@ class TestStatisticsCoordinator(unittest.TestCase):
     def test_failed_chunk_raises_update_failed_without_partial_write(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.check_auth.return_value = True
         api.get_hourly_usage.side_effect = [
             {"0": {"localtime": "2026-01-01 00:00", "usage": 500}},
             None,
@@ -859,7 +892,6 @@ class TestStatisticsCoordinator(unittest.TestCase):
     def test_consumption_and_cost_synced_together(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.check_auth.return_value = True
         api.get_hourly_usage.return_value = {
             "0": {"localtime": "2026-11-27 12:00", "usage": 1500}
         }
@@ -899,7 +931,6 @@ class TestStatisticsCoordinator(unittest.TestCase):
     def test_cost_fetch_failure_does_not_break_consumption_sync(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.check_auth.return_value = True
         api.get_hourly_usage.return_value = {
             "0": {"localtime": "2026-11-27 12:00", "usage": 1500}
         }
@@ -926,6 +957,62 @@ class TestStatisticsCoordinator(unittest.TestCase):
         self.assertEqual(
             add_mock.call_args.args[1]["statistic_id"],
             "greenely_energy:42_electricity_consumption",
+        )
+
+    def test_cost_fetch_failure_logs_once_until_recovery(self) -> None:
+        hass = HomeAssistant()
+        api = MagicMock()
+        api.get_hourly_usage.return_value = {
+            "0": {"localtime": "2026-11-27 12:00", "usage": 1500}
+        }
+        api.get_hourly_cost.return_value = None
+
+        coord = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass,
+            api=api,
+            facility_id="42",
+            backfill_days=7,
+        )
+        fixed_now = datetime(2026, 11, 28, 14, 0, tzinfo=STOCKHOLM)
+
+        # First failure logs once at WARNING
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics"),
+            self.assertLogs(
+                "custom_components.greenely_energy.coordinator", level="WARNING"
+            ) as cm_warn,
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertEqual(len(cm_warn.output), 1)
+
+        # Second consecutive failure does not spam WARNING logs
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics"),
+            self.assertNoLogs(
+                "custom_components.greenely_energy.coordinator", level="WARNING"
+            ),
+        ):
+            asyncio.run(coord.async_refresh())
+
+        # Recovery logs once at INFO
+        api.get_hourly_cost.return_value = {
+            "0": {"localtime": "2026-11-27 12:00", "cost": 225000}
+        }
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics"),
+            self.assertLogs(
+                "custom_components.greenely_energy.coordinator", level="INFO"
+            ) as cm_info,
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertTrue(
+            any("cost statistics" in msg and "recovered" in msg for msg in cm_info.output)
         )
 
     def test_auth_error_raises_config_entry_auth_failed(self) -> None:

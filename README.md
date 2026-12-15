@@ -63,13 +63,21 @@ Go to **Settings → Devices & Services → Add Integration** and search for **G
    <em>Choose the facility to configure (your primary facility is pre-selected).</em>
    </p>
 
+### Setup parameters
+
+| Parameter | Required | Description |
+| :--- | :---: | :--- |
+| **Email** | Yes | The email address registered to your Greenely account (the same email used to sign in to the Greenely mobile app). |
+| **Password** | Yes | The password for your Greenely account. |
+| **Facility** | Yes | The electricity facility fetched from your Greenely account to import data for (your primary facility is pre-selected; repeat setup to add additional facilities). |
+
 ### Options
 Open **Settings → Devices & Services → Greenely Energy → Configure**:
 
 | Key | Type | Default | Description |
 | :--- | :--- | :---: | :--- |
 | **Energy Dashboard statistics** | boolean | `true` | Imports hourly kWh consumption and cost into Home Assistant Long-Term Statistics and creates `sensor.greenely_energy_yesterday_usage`. |
-| **Statistics backfill days** | number | `365` | Days of hourly history to backfill on first setup (subsequent refreshes import new hours and reconcile the past 7 days). |
+| **Statistics backfill days** | number (`1–3650`) | `365` | Days of hourly history to backfill on first setup (subsequent refreshes import new hours and reconcile the past 7 days). |
 | **Price sensor** | boolean | `true` | Creates hourly price and price level sensors (enabled) plus opt-in quarter-hourly sensors (disabled by default) and enables the `greenely_energy.get_prices` action. |
 
 <p>

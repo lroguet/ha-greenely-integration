@@ -19,6 +19,8 @@ from .entity import GreenelyEntity
 from .prices import PRICE_LEVEL_OPTIONS, GreenelyPricesData
 from .statistics import DEFAULT_CURRENCY
 
+PARALLEL_UPDATES = 0
+
 PRICE_SCHEDULE_UNRECORDED_ATTRIBUTES = frozenset(
     {"current_day", "next_day", "previous_day"}
 )

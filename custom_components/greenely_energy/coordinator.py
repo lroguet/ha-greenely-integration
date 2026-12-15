@@ -86,6 +86,8 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
         self._facility_id = str(facility_id)
         self._last_spot_price_date: date | None = None
         self._last_monthly_cost_fetch: datetime | None = None
+        self._spot_fetch_unavailable: bool = False
+        self._monthly_cost_unavailable: bool = False
 
     def _should_fetch_spot_prices(self, now_local: datetime) -> bool:
         """Return True if we should fetch fresh spot prices from the Greenely API."""
@@ -161,16 +163,22 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
                             rolled_fallback = candidate
 
                     if rolled_fallback is not None:
-                        _LOGGER.warning(
-                            "Failed to fetch Greenely spot price data; retaining cached schedule for today"
-                        )
+                        if not self._spot_fetch_unavailable:
+                            _LOGGER.warning(
+                                "Failed to fetch Greenely spot price data; retaining cached schedule for today"
+                            )
+                            self._spot_fetch_unavailable = True
                         prices_data = rolled_fallback
                         spot_fetch_failed = True
-                    elif spot_err is not None:
-                        raise spot_err
                     else:
+                        self._spot_fetch_unavailable = False
+                        if spot_err is not None:
+                            raise spot_err
                         raise UpdateFailed("Failed to fetch Greenely spot price data")
                 else:
+                    if self._spot_fetch_unavailable:
+                        _LOGGER.info("Fetching Greenely spot price data recovered")
+                        self._spot_fetch_unavailable = False
                     prices_data = parse_spot_prices_data(spot_price_data, now_local)
                     if is_complete_day(prices_data.current_day, today_local):
                         self._last_spot_price_date = today_local
@@ -183,12 +191,17 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
                     self._api.get_monthly_cost, today_local
                 )
                 if monthly_data is not None:
+                    if self._monthly_cost_unavailable:
+                        _LOGGER.info("Fetching Greenely monthly cost data recovered")
+                        self._monthly_cost_unavailable = False
                     current_month = calculate_monthly_cost(monthly_data)
                     self._last_monthly_cost_fetch = now_utc
                 else:
-                    _LOGGER.warning(
-                        "Failed to fetch Greenely monthly cost; retaining previous value"
-                    )
+                    if not self._monthly_cost_unavailable:
+                        _LOGGER.warning(
+                            "Failed to fetch Greenely monthly cost; retaining previous value"
+                        )
+                        self._monthly_cost_unavailable = True
                     current_month = (
                         self.data.current_month if self.data is not None else None
                     )
@@ -239,6 +252,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         self._facility_id = str(facility_id)
         self._backfill_days = max(1, int(backfill_days))
         self._poll_jitter_seconds = compute_poll_jitter_seconds(self._facility_id)
+        self._cost_sync_unavailable: bool = False
 
     async def _async_update_data(self) -> GreenelyStatisticsData:
         """Fetch new hourly usage and cost into Home Assistant LTS."""
@@ -294,7 +308,15 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
                     allow_negative=True,
                 )
             except (UpdateFailed, GreenelyConnectionError) as err:
-                _LOGGER.warning("Skipping Greenely electricity cost statistics: %s", err)
+                if not self._cost_sync_unavailable:
+                    _LOGGER.warning(
+                        "Skipping Greenely electricity cost statistics: %s", err
+                    )
+                    self._cost_sync_unavailable = True
+            else:
+                if self._cost_sync_unavailable:
+                    _LOGGER.info("Greenely electricity cost statistics sync recovered")
+                    self._cost_sync_unavailable = False
         except GreenelyAuthError as err:
             raise ConfigEntryAuthFailed(
                 "Invalid Greenely credentials; please reauthenticate"

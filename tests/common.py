@@ -359,6 +359,7 @@ def install_ha_stubs() -> None:
             self.update_interval = update_interval
             self.config_entry = config_entry
             self.data = None
+            self.last_update_success = True
             self._listeners = []
 
         def async_add_listener(self, update_callback):
@@ -378,14 +379,21 @@ def install_ha_stubs() -> None:
             return await self.async_refresh()
 
         async def async_refresh(self):
-            self.data = await self._async_update_data()
+            try:
+                self.data = await self._async_update_data()
+            except UpdateFailed:
+                self.last_update_success = False
+                raise
+            self.last_update_success = True
             return self.data
 
         async def async_config_entry_first_refresh(self):
             try:
                 self.data = await self._async_update_data()
             except UpdateFailed as err:
+                self.last_update_success = False
                 raise ConfigEntryNotReady(str(err)) from err
+            self.last_update_success = True
             return self.data
 
         async def async_shutdown(self):
@@ -397,6 +405,10 @@ def install_ha_stubs() -> None:
 
         def __init__(self, coordinator):
             self.coordinator = coordinator
+
+        @property
+        def available(self) -> bool:
+            return bool(self.coordinator.last_update_success)
 
     uc_coord.UpdateFailed = UpdateFailed  # type: ignore[attr-defined]
     uc_coord.DataUpdateCoordinator = DataUpdateCoordinator  # type: ignore[attr-defined]

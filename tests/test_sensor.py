@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import asyncio
 from datetime import date
 import importlib
+import types
 import unittest
 from unittest.mock import MagicMock
 
@@ -13,6 +15,8 @@ except ModuleNotFoundError:
     from common import install_ha_stubs
 
 install_ha_stubs()
+
+from homeassistant.core import HomeAssistant
 
 entity_mod = importlib.import_module("custom_components.greenely_energy.entity")
 prices_mod = importlib.import_module("custom_components.greenely_energy.prices")
@@ -25,11 +29,15 @@ class TestSensors(unittest.TestCase):
 
     def test_yesterday_usage_sensor_reads_coordinator_data(self) -> None:
         coord = MagicMock()
+        coord.data = None
+        sensor = sensor_mod.GreenelyYesterdayUsageSensor(coord, "123")
+        self.assertIsNone(sensor.native_value)
+        self.assertEqual(sensor.extra_state_attributes, {})
+
         coord.data = stats_mod.GreenelyStatisticsData(
             yesterday_usage_kwh=33.094,
             yesterday_date=date(2026, 11, 27),
         )
-        sensor = sensor_mod.GreenelyYesterdayUsageSensor(coord, "123")
         self.assertIsInstance(sensor, entity_mod.GreenelyEntity)
         self.assertEqual(
             sensor._attr_device_info,
@@ -231,6 +239,52 @@ class TestSensors(unittest.TestCase):
         coord.data = prices_mod.GreenelyPricesData()
         self.assertIsNone(sensor.native_value)
         self.assertEqual(sensor.extra_state_attributes, {})
+
+    def test_parallel_updates_and_entity_availability(self) -> None:
+        self.assertEqual(sensor_mod.PARALLEL_UPDATES, 0)
+
+        stats_coord = MagicMock(last_update_success=True, data=None)
+        prices_coord = MagicMock(last_update_success=True, data=None)
+        sensors = [
+            sensor_mod.GreenelyYesterdayUsageSensor(stats_coord, "123"),
+            sensor_mod.GreenelyPricesSensor(prices_coord, "123"),
+            sensor_mod.GreenelyPriceLevelSensor(prices_coord, "123"),
+            sensor_mod.GreenelyQuarterHourlyPricesSensor(prices_coord, "123"),
+            sensor_mod.GreenelyQuarterHourlyPriceLevelSensor(prices_coord, "123"),
+        ]
+        for sensor in sensors:
+            self.assertTrue(sensor.available)
+
+        stats_coord.last_update_success = False
+        prices_coord.last_update_success = False
+        for sensor in sensors:
+            self.assertFalse(sensor.available)
+
+        stats_coord.last_update_success = True
+        prices_coord.last_update_success = True
+        for sensor in sensors:
+            self.assertTrue(sensor.available)
+
+    def test_async_setup_entry_respects_disabled_coordinators(self) -> None:
+        hass = HomeAssistant()
+
+        for stats_coord, prices_coord, expected_count in (
+            (MagicMock(), None, 1),
+            (None, MagicMock(), 4),
+            (None, None, 0),
+        ):
+            entry = types.SimpleNamespace(
+                runtime_data=types.SimpleNamespace(
+                    facility_id="123",
+                    statistics_coordinator=stats_coord,
+                    prices_coordinator=prices_coord,
+                )
+            )
+            added: list = []
+            asyncio.run(
+                sensor_mod.async_setup_entry(hass, entry, lambda ents: added.extend(ents))
+            )
+            self.assertEqual(len(added), expected_count)
 
 
 if __name__ == "__main__":
