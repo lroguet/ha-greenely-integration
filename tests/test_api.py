@@ -306,15 +306,27 @@ class TestGreenelyApi(unittest.TestCase):
     def test_api_facilities_and_auth_additional_paths(self) -> None:
         client = api_mod.GreenelyApi("user@example.com", "secret")
 
-        # Login with default facility_id="primary" fetches primary facility id
+        # Login with default facility_id="primary" must NOT implicitly fetch /v1/facilities/
         ok_login = MagicMock(status_code=200)
         ok_login.json.return_value = {"jwt": _make_jwt(int(time.time()) + 3600)}
         with (
             patch.object(api_mod.httpx, "post", return_value=ok_login),
-            patch.object(client, "get_facility_id", return_value="777") as mock_fid,
+            patch.object(client, "get_facility_id") as mock_fid,
         ):
             client.ensure_auth()
-        mock_fid.assert_called_once()
+        mock_fid.assert_not_called()
+
+        # 403 on /v1/facilities/ with default facility_id="primary" retries login once
+        # and returns None without recursing infinitely
+        unauth_client = api_mod.GreenelyApi("user@example.com", "secret")
+        forbidden = MagicMock(status_code=403, text="Forbidden", reason_phrase="Forbidden")
+        with (
+            patch.object(api_mod.httpx, "post", return_value=ok_login) as mock_post,
+            patch.object(api_mod.httpx, "get", return_value=forbidden) as mock_get,
+        ):
+            self.assertIsNone(unauth_client.get_facility_id())
+        self.assertEqual(mock_post.call_count, 2)  # initial login + single 403 retry
+        self.assertEqual(mock_get.call_count, 2)  # initial GET + single retry GET
 
         # _get proactively calls ensure_auth when JWT is missing
         fresh_client = api_mod.GreenelyApi("user@example.com", "secret")

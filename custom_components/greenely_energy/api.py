@@ -78,7 +78,7 @@ class GreenelyApi:
         self._email = email
         self._password = password
         self._facility_id = "primary"
-        self._auth_lock = threading.RLock()
+        self._auth_lock = threading.Lock()
 
     def set_facility_id(self, facility_id: str | int) -> None:
         _LOGGER.debug("Setting facility id to %s", facility_id)
@@ -271,10 +271,6 @@ class GreenelyApi:
             self._jwt = "JWT " + json_result["jwt"]
             self._headers["Authorization"] = self._jwt
             _LOGGER.debug("Successfully logged in and updated jwt")
-            if self._facility_id == "primary":
-                self.get_facility_id()
-            else:
-                _LOGGER.debug("Facility id is %s", self._facility_id)
             return
 
         _LOGGER.debug(
