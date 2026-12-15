@@ -214,7 +214,11 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
                 "Invalid Greenely credentials; please reauthenticate"
             ) from err
         except GreenelyConnectionError as err:
+            self.update_interval = DAY_AHEAD_RETRY_INTERVAL
             raise UpdateFailed(f"Unable to connect to Greenely API: {err}") from err
+        except UpdateFailed:
+            self.update_interval = DAY_AHEAD_RETRY_INTERVAL
+            raise
 
         if spot_fetch_failed:
             self.update_interval = DAY_AHEAD_RETRY_INTERVAL
@@ -256,11 +260,11 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
 
     async def _async_update_data(self) -> GreenelyStatisticsData:
         """Fetch new hourly usage and cost into Home Assistant LTS."""
+        local_tz = dt_util.get_default_time_zone()
+        now_local = dt_util.now(local_tz)
         try:
             await self.hass.async_add_executor_job(self._api.ensure_auth)
 
-            local_tz = dt_util.get_default_time_zone()
-            now_local = dt_util.now(local_tz)
             yesterday_local = now_local.date() - timedelta(days=1)
             current_hour_utc = now_local.astimezone(UTC).replace(
                 minute=0, second=0, microsecond=0
@@ -322,7 +326,19 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
                 "Invalid Greenely credentials; please reauthenticate"
             ) from err
         except GreenelyConnectionError as err:
+            self.update_interval = compute_next_statistics_update_interval(
+                now_local,
+                is_single_hour_behind=False,
+                jitter_seconds=self._poll_jitter_seconds,
+            )
             raise UpdateFailed(f"Unable to connect to Greenely API: {err}") from err
+        except UpdateFailed:
+            self.update_interval = compute_next_statistics_update_interval(
+                now_local,
+                is_single_hour_behind=False,
+                jitter_seconds=self._poll_jitter_seconds,
+            )
+            raise
 
         is_single_hour_behind = (
             consumption_latest_ts == two_hours_ago_ts

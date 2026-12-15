@@ -1025,6 +1025,53 @@ class TestPricesCoordinator(unittest.TestCase):
             asyncio.run(coord.async_refresh())
         self.assertFalse(coord.last_update_success)
 
+    def test_prices_coordinator_resets_short_update_interval_on_outage(self) -> None:
+        hass = HomeAssistant()
+        api = MagicMock()
+        api.get_spot_price.return_value = {
+            "data": _make_day_spot_payload(date(2026, 11, 29), base_price=100000)
+        }
+        api.get_monthly_cost.return_value = {"0": {"cost": 5000000}}
+        coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
+
+        # Poll at 12:59:30 sets a short dynamic interval (35s) to wake at 13:00:05
+        with patch.object(
+            coord_mod.dt_util,
+            "now",
+            return_value=datetime(2026, 11, 29, 12, 59, 30, tzinfo=STOCKHOLM),
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertEqual(coord.update_interval, timedelta(seconds=35))
+
+        # Outage during ensure_auth at 13:00:05 raises UpdateFailed and resets interval to 15m
+        api.ensure_auth.side_effect = api_mod.GreenelyConnectionError("503")
+        with (
+            patch.object(
+                coord_mod.dt_util,
+                "now",
+                return_value=datetime(2026, 11, 29, 13, 0, 5, tzinfo=STOCKHOLM),
+            ),
+            self.assertRaises(UpdateFailed),
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertEqual(coord.update_interval, timedelta(minutes=15))
+
+        # Uncached spot-price None failure with short interval also resets to 15m
+        fresh_api = MagicMock()
+        fresh_api.get_spot_price.return_value = None
+        fresh_coord = coord_mod.GreenelyPricesCoordinator(hass, fresh_api, "123")
+        fresh_coord.update_interval = timedelta(seconds=30)
+        with (
+            patch.object(
+                coord_mod.dt_util,
+                "now",
+                return_value=datetime(2026, 11, 29, 13, 0, 5, tzinfo=STOCKHOLM),
+            ),
+            self.assertRaises(UpdateFailed),
+        ):
+            asyncio.run(fresh_coord.async_refresh())
+        self.assertEqual(fresh_coord.update_interval, timedelta(minutes=15))
+
 
 if __name__ == "__main__":
     unittest.main()

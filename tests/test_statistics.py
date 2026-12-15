@@ -1342,6 +1342,40 @@ class TestStatisticsCoordinator(unittest.TestCase):
             asyncio.run(coord.async_refresh())
         self.assertEqual(coord.update_interval, timedelta(hours=1, seconds=jitter))
 
+    def test_statistics_coordinator_resets_short_update_interval_on_outage(
+        self,
+    ) -> None:
+        hass = HomeAssistant()
+        facility_id = "42"
+        jitter = stats_mod.compute_poll_jitter_seconds(facility_id)
+        api = MagicMock()
+        coord = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass, api=api, facility_id=facility_id, backfill_days=7
+        )
+
+        # Simulate a shortened interval (e.g. 5m gap before :15) followed by an auth outage at 16:15
+        coord.update_interval = timedelta(minutes=5)
+        now_1615 = datetime(2026, 12, 9, 16, 15, 0, tzinfo=STOCKHOLM)
+        api.ensure_auth.side_effect = api_mod.GreenelyConnectionError("503")
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=now_1615),
+            self.assertRaises(UpdateFailed),
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertEqual(coord.update_interval, timedelta(hours=1, seconds=jitter))
+
+        # Consumption fetch returning None (UpdateFailed) also resets to next-hour :15 + jitter
+        coord.update_interval = timedelta(minutes=5)
+        api.ensure_auth.side_effect = None
+        api.get_hourly_usage.return_value = None
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=now_1615),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            self.assertRaises(UpdateFailed),
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertEqual(coord.update_interval, timedelta(hours=1, seconds=jitter))
+
 
 if __name__ == "__main__":
     unittest.main()
