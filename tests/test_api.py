@@ -447,6 +447,47 @@ class TestGreenelyApi(unittest.TestCase):
         with patch.object(client, "_get", return_value=no_valid_facilities):
             self.assertIsNone(client.get_facility_id())
 
+    def test_api_accepts_list_data_for_empty_ranges_and_strips_auth_on_login(
+        self,
+    ) -> None:
+        client = api_mod.GreenelyApi("user@example.com", "secret")
+        client.set_facility_id("555")
+        client._jwt = f"JWT {_make_jwt(int(time.time()) + 10)}"
+        client._headers["Authorization"] = client._jwt
+
+        # Login must not send stale Authorization header
+        ok_login = MagicMock(status_code=200)
+        ok_login.json.return_value = {"jwt": _make_jwt(int(time.time()) + 3600)}
+        with patch.object(api_mod.httpx, "post", return_value=ok_login) as mock_post:
+            client.ensure_auth()
+        self.assertNotIn("Authorization", mock_post.call_args.kwargs["headers"])
+
+        # Empty list {"data": []} is treated as empty data (not None failure)
+        empty_list = MagicMock(status_code=200)
+        empty_list.json.return_value = {"data": []}
+        with patch.object(client, "_get", return_value=empty_list):
+            self.assertEqual(client.get_monthly_cost(date(2026, 11, 29)), {})
+            self.assertEqual(
+                client.get_hourly_usage(date(2026, 11, 28), date(2026, 11, 29)), []
+            )
+            self.assertEqual(
+                client.get_hourly_cost(date(2026, 11, 28), date(2026, 11, 29)), []
+            )
+
+        # Non-empty list works for hourly usage/cost, while unexpected for monthly cost
+        hourly_list = MagicMock(status_code=200)
+        hourly_list.json.return_value = {
+            "data": [{"localtime": "2026-11-28 00:00", "usage": 1000, "cost": 50000}]
+        }
+        with patch.object(client, "_get", return_value=hourly_list):
+            self.assertIsNone(client.get_monthly_cost(date(2026, 11, 29)))
+            self.assertEqual(
+                len(client.get_hourly_usage(date(2026, 11, 28), date(2026, 11, 29))), 1
+            )
+            self.assertEqual(
+                len(client.get_hourly_cost(date(2026, 11, 28), date(2026, 11, 29))), 1
+            )
+
 
 if __name__ == "__main__":
     unittest.main()

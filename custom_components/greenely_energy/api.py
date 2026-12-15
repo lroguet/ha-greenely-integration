@@ -150,7 +150,11 @@ class GreenelyApi:
             if payload is None:
                 return None
             data = payload.get("data", {})
-            return data if isinstance(data, dict) else None
+            if isinstance(data, dict):
+                return data
+            if isinstance(data, list) and not data:
+                return {}
+            return None
         if response is not None:
             _LOGGER.debug("Failed to get monthly cost data, %s", response.text)
         return None
@@ -177,7 +181,7 @@ class GreenelyApi:
 
     def get_hourly_usage(
         self, start_date: date | datetime, end_date: date | datetime
-    ) -> dict[str, Any] | None:
+    ) -> dict[str, Any] | list[dict[str, Any]] | None:
         """Fetch hourly electricity consumption in Wh."""
         url = (
             f"{self._url_facilities_base}{self._facility_id}/consumption"
@@ -191,14 +195,14 @@ class GreenelyApi:
             if payload is None:
                 return None
             data = payload.get("data", {})
-            return data if isinstance(data, dict) else None
+            return data if isinstance(data, (dict, list)) else None
         if response is not None:
             _LOGGER.debug("Failed to fetch hourly usage data, %s", response.text)
         return None
 
     def get_hourly_cost(
         self, start_date: date | datetime, end_date: date | datetime
-    ) -> dict[str, Any] | None:
+    ) -> dict[str, Any] | list[dict[str, Any]] | None:
         """Fetch hourly electricity consumption cost (in 1/100,000 of local currency)."""
         base_url = (
             f"{self._url_facilities_base}{self._facility_id}/consumption"
@@ -213,7 +217,7 @@ class GreenelyApi:
                 payload = _parse_json_object(response, "hourly cost")
                 if payload is not None:
                     data = payload.get("data", {})
-                    if isinstance(data, dict):
+                    if isinstance(data, (dict, list)):
                         return data
             last_response = response
 
@@ -299,10 +303,15 @@ class GreenelyApi:
     def _login_unlocked(self) -> None:
         """Login to the Greenely API (caller must hold self._auth_lock)."""
         login_info = {"email": self._email, "password": self._password}
+        login_headers = {
+            key: value
+            for key, value in self._headers.items()
+            if key != "Authorization"
+        }
         try:
             login_result = httpx.post(
                 self._url_login,
-                headers=dict(self._headers),
+                headers=login_headers,
                 content=json.dumps(login_info),
                 timeout=DEFAULT_TIMEOUT,
             )

@@ -125,11 +125,19 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
         """Update entities at each quarter-hour boundary from cached daily schedules."""
         if self.data is None:
             return
+        had_schedule = bool(
+            self.data.current_day or self.data.quarter_hourly_current_day
+        )
         now_local = dt_util.now(dt_util.get_default_time_zone())
         updated_data, needs_refresh = rollover_prices_data(self.data, now_local)
         self.data = updated_data
         self.async_update_listeners()
-        if needs_refresh and hasattr(self.hass, "async_create_task"):
+        if (
+            needs_refresh
+            and had_schedule
+            and self.last_update_success
+            and hasattr(self.hass, "async_create_task")
+        ):
             self.hass.async_create_task(self.async_request_refresh())
 
     async def _async_update_data(self) -> GreenelyPricesData:
@@ -423,7 +431,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
     async def _async_sync_series(
         self,
         metadata: StatisticMetaData,
-        fetch_fn: Callable[[date, date], dict[str, Any] | None],
+        fetch_fn: Callable[[date, date], dict[str, Any] | list[dict[str, Any]] | None],
         value_key: str,
         now_local: datetime,
         local_tz: tzinfo,
@@ -562,7 +570,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
 
     async def _async_fetch_chunked_hourly(
         self,
-        fetch_fn: Callable[[date, date], dict[str, Any] | None],
+        fetch_fn: Callable[[date, date], dict[str, Any] | list[dict[str, Any]] | None],
         start_date: date,
         end_date: date,
         value_key: str,

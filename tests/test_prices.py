@@ -346,7 +346,7 @@ class TestPricesCoordinator(unittest.TestCase):
         self.assertEqual(coord.data.quarter_hourly_previous_day[0]["date"], "2026-11-29")
         self.assertEqual(coord.data.quarter_hourly_next_day, [])
 
-        # Missing next day after midnight sets needs_refresh=True and schedules refresh
+        # Missing next day after midnight sets needs_refresh=True and schedules refresh once
         with (
             patch.object(
                 coord_mod.dt_util,
@@ -364,6 +364,38 @@ class TestPricesCoordinator(unittest.TestCase):
         self.assertEqual(coord.data.quarter_hourly_current_day, [])
         self.assertEqual(coord.data.previous_day[0]["date"], "2026-11-30")
         self.assertEqual(coord.data.quarter_hourly_previous_day[0]["date"], "2026-11-30")
+
+        # Subsequent boundaries while current_day is already empty or during an outage
+        # must NOT schedule duplicate refreshes (coordinator's own 15m timer handles retries)
+        with (
+            patch.object(
+                coord_mod.dt_util,
+                "now",
+                return_value=datetime(2026, 12, 1, 0, 15, 1, tzinfo=STOCKHOLM),
+            ),
+            patch.object(hass, "async_create_task") as create_task_mock_2,
+        ):
+            coord._handle_price_boundary(
+                datetime(2026, 12, 1, 0, 15, 1, tzinfo=STOCKHOLM)
+            )
+        create_task_mock_2.assert_not_called()
+
+        # Even if a schedule was present, when last_update_success is already False
+        # (outage retry timer active), midnight rollover skips duplicate refresh
+        coord.data = prices_mod.GreenelyPricesData(
+            current_day=[{"date": "2026-11-30", "time": "23:00", "price": 0.6}]
+        )
+        coord.last_update_success = False
+        with (
+            patch.object(
+                coord_mod.dt_util,
+                "now",
+                return_value=datetime(2026, 12, 1, 0, 0, 1, tzinfo=STOCKHOLM),
+            ),
+            patch.object(hass, "async_create_task") as create_task_mock_3,
+        ):
+            coord._handle_price_boundary(datetime(2026, 12, 1, 0, 0, 1, tzinfo=STOCKHOLM))
+        create_task_mock_3.assert_not_called()
 
         unsub()
         self.assertEqual(len(hass._time_change_listeners), 0)
@@ -789,6 +821,18 @@ class TestPricesCoordinator(unittest.TestCase):
 
     def test_parse_spot_prices_defensive_inputs_and_monthly_cost_none(self) -> None:
         self.assertIsNone(prices_mod.calculate_monthly_cost(None))
+        self.assertEqual(
+            prices_mod.calculate_monthly_cost(
+                {
+                    "0": {"cost": 15000000},
+                    "1": {"cost": "N/A"},
+                    "2": {"cost": True},
+                    "3": {"cost": None},
+                    "4": "not-a-dict",
+                }
+            ),
+            150,
+        )
         now_local = datetime(2026, 12, 4, 10, 0, tzinfo=STOCKHOLM)
 
         # Non-dict data returns empty schedule

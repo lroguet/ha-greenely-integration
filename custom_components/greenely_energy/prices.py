@@ -126,7 +126,9 @@ def calculate_monthly_cost(monthly_data: dict[str, Any] | None) -> int | None:
     total_cost = sum(
         value["cost"]
         for value in monthly_data.values()
-        if isinstance(value, dict) and value.get("cost") is not None
+        if isinstance(value, dict)
+        and isinstance(value.get("cost"), (int, float))
+        and not isinstance(value.get("cost"), bool)
     )
     return round(total_cost / 100000)
 
