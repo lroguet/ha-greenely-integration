@@ -5,6 +5,18 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.4-beta.2] - 2026-12-15
+
+### Changed
+- Satisfied Home Assistant Integration Quality Scale **Silver** tier requirements: defined `PARALLEL_UPDATES = 0` on the sensor platform, downgraded per-request API error logs to `DEBUG` with single-shot outage warning and recovery `INFO` logging in both coordinators, removed unused `GreenelyApi.check_auth()` and `GreenelyApi.login()` wrappers, documented setup parameters in `README.md`, and reached 100% statement and branch test coverage (85 unit tests).
+
+### Fixed
+- Reset dynamically shortened coordinator `update_interval` values on outage `UpdateFailed` errors (15 minutes for spot prices; clock-aligned next-hour `:15 + jitter` for statistics) to prevent tight retry loops during Greenely API outages.
+- Removed the implicit `/v1/facilities/` fetch from `GreenelyApi._login_unlocked()`, preventing a potential `RecursionError` on `401`/`403` facility responses and eliminating duplicate facility requests during setup and config flow.
+- Hardened Greenely API JSON parsing against non-JSON HTTP 200 responses, unexpected payload shapes, and missing/empty JWT tokens; accepted empty/list `"data"` payloads on hourly and monthly endpoints; stripped stale `Authorization` headers from `/v1/login` requests; and guarded non-numeric `"cost"` values in `calculate_monthly_cost()`.
+- Preserved cached spot-price sensors when `get_monthly_cost()` raises `GreenelyConnectionError`, and prevented duplicate outage refreshes from `_handle_price_boundary()` while the coordinator's retry timer is already active.
+- Avoided repeating full 365-day chunked backfills and `INFO` log spam on every hourly poll when a statistics series (such as cost on unsupported plans) returns empty history, falling back to a bounded recent lookback window once an initial backfill completes.
+
 ## [1.3.4-beta.1] - 2026-12-15
 
 ### Changed
