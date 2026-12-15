@@ -6,6 +6,7 @@ from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
 import hashlib
 import logging
+import math
 import re
 from typing import Any
 
@@ -89,16 +90,21 @@ def _parse_epoch_value(raw: Any) -> datetime | None:
         return None
     if isinstance(raw, (int, float)):
         ts = float(raw)
-    elif isinstance(raw, str) and raw.isdigit():
+    elif isinstance(raw, str) and raw.isascii() and raw.isdigit():
         ts = float(int(raw))
     else:
         return None
 
+    if not math.isfinite(ts):
+        return None
     if ts >= 1_000_000_000_000:
         ts /= 1000.0
     if ts < 1_000_000_000:
         return None
-    return datetime.fromtimestamp(ts, tz=UTC)
+    try:
+        return datetime.fromtimestamp(ts, tz=UTC)
+    except (OverflowError, OSError, ValueError):
+        return None
 
 
 def _parse_aware_iso(raw: Any) -> datetime | None:
@@ -156,14 +162,14 @@ def parse_hourly_entries(
         return []
 
     by_utc: dict[datetime, float] = {}
-    prev_ts: int | None = None
+    seen_naive_utc: set[int] = set()
 
     for key, item in items:
         if not isinstance(item, dict):
             continue
 
         # Resolve timestamp first (even for null/incomplete rows) so DST fall-back
-        # duplicate detection tracks consecutive local hours accurately.
+        # duplicate detection tracks consecutive ambiguous local hours accurately.
         dt_utc = (
             _parse_epoch_value(key)
             or _parse_epoch_value(item.get("timestamp"))
@@ -175,14 +181,21 @@ def parse_hourly_entries(
             naive_local = _parse_naive_localtime(item.get("localtime"))
             if naive_local is None:
                 continue
-            aware_local = naive_local.replace(tzinfo=local_tz)
-            ts = int(aware_local.timestamp())
-            if prev_ts is not None and ts <= prev_ts:
-                ts = prev_ts + 3600
-            dt_utc = datetime.fromtimestamp(ts, tz=UTC)
-
-        ts = int(dt_utc.timestamp())
-        prev_ts = ts
+            t0 = naive_local.replace(tzinfo=local_tz, fold=0)
+            t0_utc = t0.astimezone(UTC)
+            if t0_utc.astimezone(local_tz).replace(tzinfo=None) != naive_local:
+                _LOGGER.debug(
+                    "Skipping non-existent DST localtime from Greenely: %s",
+                    naive_local,
+                )
+                continue
+            t1 = naive_local.replace(tzinfo=local_tz, fold=1)
+            t0_ts = int(t0_utc.timestamp())
+            if t0.utcoffset() != t1.utcoffset() and t0_ts in seen_naive_utc:
+                dt_utc = t1.astimezone(UTC)
+            else:
+                dt_utc = t0_utc
+            seen_naive_utc.add(int(dt_utc.timestamp()))
 
         if dt_utc.minute != 0 or dt_utc.second != 0 or dt_utc.microsecond != 0:
             _LOGGER.debug("Skipping non-hourly timestamp from Greenely: %s", dt_utc)
@@ -198,6 +211,9 @@ def parse_hourly_entries(
         try:
             scaled_value = float(raw_value) / scale_divisor
         except (TypeError, ValueError):
+            continue
+
+        if not math.isfinite(scaled_value):
             continue
 
         if not allow_negative and scaled_value < 0:
@@ -218,12 +234,13 @@ def build_statistic_data(
     max_start_utc: datetime | None = None,
 ) -> list[StatisticData]:
     """Convert hourly (utc_start, delta) entries into cumulative StatisticData rows."""
-    new_entries = [
-        (dt_utc, delta)
-        for dt_utc, delta in entries
-        if (last_start_ts is None or int(dt_utc.timestamp()) > last_start_ts)
-        and (max_start_utc is None or dt_utc < max_start_utc)
-    ]
+    filtered: dict[datetime, float] = {}
+    for dt_utc, delta in entries:
+        if (last_start_ts is None or int(dt_utc.timestamp()) > last_start_ts) and (
+            max_start_utc is None or dt_utc < max_start_utc
+        ):
+            filtered[dt_utc] = delta
+    new_entries = sorted(filtered.items(), key=lambda pair: pair[0])
 
     if not new_entries:
         return []
@@ -389,19 +406,33 @@ def build_reconciled_statistic_data(
 
 
 def extract_last_stat(
-    last_stats: dict[str, list[dict[str, Any]]],
+    last_stats: dict[str, list[dict[str, Any]]] | None,
     statistic_id: str,
 ) -> tuple[int | None, float]:
     """Extract (last_start_ts, last_sum) from get_last_statistics output."""
+    if not last_stats:
+        return None, 0.0
     rows = last_stats.get(statistic_id)
     if not rows:
         return None, 0.0
 
     row = rows[0]
     last_start_ts = _parse_stat_start_ts(row.get("start"))
+    if last_start_ts is None:
+        return None, 0.0
     raw_sum = row.get("sum")
-    last_sum = float(raw_sum) if isinstance(raw_sum, (int, float)) else 0.0
-    return last_start_ts, last_sum
+    if (
+        isinstance(raw_sum, bool)
+        or not isinstance(raw_sum, (int, float))
+        or not math.isfinite(raw_sum)
+    ):
+        _LOGGER.debug(
+            "Ignoring last statistic for %s with invalid sum: %r",
+            statistic_id,
+            raw_sum,
+        )
+        return None, 0.0
+    return last_start_ts, float(raw_sum)
 
 
 def compute_poll_jitter_seconds(facility_id: str | int) -> int:

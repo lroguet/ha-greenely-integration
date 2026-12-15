@@ -5,10 +5,13 @@ from __future__ import annotations
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 import logging
+import math
 from typing import Any
+from zoneinfo import ZoneInfo
 
 _LOGGER = logging.getLogger(__name__)
 
+NORD_POOL_TZ = ZoneInfo("Europe/Stockholm")
 PRICES_UPDATE_INTERVAL = timedelta(hours=1)
 DAY_AHEAD_START_HOUR = 13
 DAY_AHEAD_RETRY_INTERVAL = timedelta(minutes=15)
@@ -85,7 +88,8 @@ class GreenelyPricesData:
 
 def format_price(price: float) -> float:
     """Convert Greenely's spot price unit to currency/kWh rounded to 4 decimals."""
-    return round(((price / 1000) / 100), 4)
+    value = round(price / 100_000.0, 4)
+    return 0.0 if value == 0 else value
 
 
 def calculate_average_price(entries: list[dict[str, Any]]) -> float | None:
@@ -107,7 +111,7 @@ def classify_price_level(
     if reference_average <= 0:
         return PRICE_LEVEL_VERY_EXPENSIVE
 
-    ratio = price / reference_average
+    ratio = round(price / reference_average, 4)
     if ratio <= PRICE_LEVEL_VERY_CHEAP_MAX_RATIO:
         return PRICE_LEVEL_VERY_CHEAP
     if ratio <= PRICE_LEVEL_CHEAP_MAX_RATIO:
@@ -121,7 +125,7 @@ def classify_price_level(
 
 def calculate_monthly_cost(monthly_data: dict[str, Any] | None) -> int | None:
     """Sum Greenely's current-month daily cost entries in whole currency units."""
-    if monthly_data is None:
+    if not isinstance(monthly_data, dict):
         return None
     total_cost = sum(
         value["cost"]
@@ -129,6 +133,7 @@ def calculate_monthly_cost(monthly_data: dict[str, Any] | None) -> int | None:
         if isinstance(value, dict)
         and isinstance(value.get("cost"), (int, float))
         and not isinstance(value.get("cost"), bool)
+        and math.isfinite(value["cost"])
     )
     return round(total_cost / 100000)
 
@@ -140,25 +145,56 @@ def _to_utc_cmp(dt: datetime) -> datetime:
 
 def _resolve_hour_start(
     raw_key: Any,
-    localtime: str,
+    localtime: Any,
     local_tz: tzinfo | None,
+    seen_naive_utc: set[int] | None = None,
 ) -> tuple[datetime, datetime] | None:
     """Resolve an hourly entry's UTC start and local start timestamps."""
     if (
         isinstance(raw_key, str)
+        and raw_key.isascii()
         and raw_key.isdigit()
-        and int(raw_key) >= MIN_UNIX_EPOCH_TIMESTAMP
         and local_tz is not None
     ):
-        start_utc = datetime.fromtimestamp(int(raw_key), tz=UTC)
-        return start_utc, start_utc.astimezone(local_tz)
+        ts = float(int(raw_key))
+        if ts >= 1_000_000_000_000:
+            ts /= 1000.0
+        if ts >= MIN_UNIX_EPOCH_TIMESTAMP:
+            try:
+                start_utc = datetime.fromtimestamp(ts, tz=UTC)
+            except (OverflowError, OSError, ValueError):
+                start_utc = None
+            if start_utc is not None:
+                return start_utc, start_utc.astimezone(local_tz)
+    if not isinstance(localtime, str):
+        return None
     try:
         parsed = datetime.strptime(localtime, "%Y-%m-%d %H:%M")
     except ValueError:
         _LOGGER.debug("Skipping unparseable spot price timestamp: %s", localtime)
         return None
-    start_local = parsed.replace(tzinfo=local_tz)
-    start_utc = start_local.astimezone(UTC) if local_tz is not None else start_local
+    if local_tz is None:
+        return parsed, parsed
+
+    t0 = parsed.replace(tzinfo=local_tz, fold=0)
+    t0_utc = t0.astimezone(UTC)
+    if t0_utc.astimezone(local_tz).replace(tzinfo=None) != parsed:
+        _LOGGER.debug("Skipping non-existent DST spot price timestamp: %s", localtime)
+        return None
+    t1 = parsed.replace(tzinfo=local_tz, fold=1)
+    t0_ts = int(t0_utc.timestamp())
+    if (
+        seen_naive_utc is not None
+        and t0.utcoffset() != t1.utcoffset()
+        and t0_ts in seen_naive_utc
+    ):
+        start_local = t1
+        start_utc = t1.astimezone(UTC)
+    else:
+        start_local = t0
+        start_utc = t0_utc
+    if seen_naive_utc is not None:
+        seen_naive_utc.add(int(start_utc.timestamp()))
     return start_utc, start_local
 
 
@@ -245,48 +281,51 @@ def parse_spot_prices_data(
     tomorrow_date = today_date + timedelta(days=1)
     yesterday_date = today_date - timedelta(days=1)
 
-    hourly_buckets: dict[date, list[PriceSlot]] = {
-        yesterday_date: [],
-        today_date: [],
-        tomorrow_date: [],
+    hourly_buckets: dict[date, dict[datetime, PriceSlot]] = {
+        yesterday_date: {},
+        today_date: {},
+        tomorrow_date: {},
     }
-    quarter_buckets: dict[date, list[PriceSlot]] = {
-        yesterday_date: [],
-        today_date: [],
-        tomorrow_date: [],
+    quarter_buckets: dict[date, dict[datetime, PriceSlot]] = {
+        yesterday_date: {},
+        today_date: {},
+        tomorrow_date: {},
     }
+    seen_naive_utc: set[int] = set()
 
     raw_items = spot_price_data.get("data")
     if isinstance(raw_items, dict):
         for raw_key, item in raw_items.items():
             if not isinstance(item, dict):
                 continue
-            price = item.get("price")
-            localtime = item.get("localtime")
-            if (
-                isinstance(price, bool)
-                or not isinstance(price, (int, float))
-                or not isinstance(localtime, str)
-            ):
-                continue
-            resolved = _resolve_hour_start(raw_key, localtime, local_tz)
+            resolved = _resolve_hour_start(
+                raw_key, item.get("localtime"), local_tz, seen_naive_utc
+            )
             if resolved is None:
                 continue
             start_utc, start_local = resolved
 
-            hourly_slot = _build_slot(
-                start_utc, timedelta(hours=1), local_tz, format_price(price)
-            )
-            hourly_bucket = hourly_buckets.get(start_local.date())
-            if hourly_bucket is not None:
-                hourly_bucket.append(hourly_slot)
+            price = item.get("price")
+            if (
+                not isinstance(price, bool)
+                and isinstance(price, (int, float))
+                and math.isfinite(price)
+            ):
+                hourly_slot = _build_slot(
+                    start_utc, timedelta(hours=1), local_tz, format_price(price)
+                )
+                hourly_bucket = hourly_buckets.get(start_local.date())
+                if hourly_bucket is not None:
+                    hourly_bucket[start_utc] = hourly_slot
 
             quarters = item.get("quarters_prices")
             if isinstance(quarters, dict):
                 for quarter_key, offset_minutes in QUARTER_KEYS:
                     quarter_price = quarters.get(quarter_key)
-                    if isinstance(quarter_price, bool) or not isinstance(
-                        quarter_price, (int, float)
+                    if (
+                        isinstance(quarter_price, bool)
+                        or not isinstance(quarter_price, (int, float))
+                        or not math.isfinite(quarter_price)
                     ):
                         continue
                     q_start_utc = start_utc + timedelta(minutes=offset_minutes)
@@ -298,22 +337,26 @@ def parse_spot_prices_data(
                     )
                     q_bucket = quarter_buckets.get(q_slot.start.date())
                     if q_bucket is not None:
-                        q_bucket.append(q_slot)
+                        q_bucket[q_start_utc] = q_slot
 
     h_prev_slots, h_prev_entries = _finalize_day_schedule(
-        hourly_buckets[yesterday_date]
+        list(hourly_buckets[yesterday_date].values())
     )
-    h_curr_slots, h_curr_entries = _finalize_day_schedule(hourly_buckets[today_date])
+    h_curr_slots, h_curr_entries = _finalize_day_schedule(
+        list(hourly_buckets[today_date].values())
+    )
     h_next_slots, h_next_entries = _finalize_day_schedule(
-        hourly_buckets[tomorrow_date]
+        list(hourly_buckets[tomorrow_date].values())
     )
 
     q_prev_slots, q_prev_entries = _finalize_day_schedule(
-        quarter_buckets[yesterday_date]
+        list(quarter_buckets[yesterday_date].values())
     )
-    q_curr_slots, q_curr_entries = _finalize_day_schedule(quarter_buckets[today_date])
+    q_curr_slots, q_curr_entries = _finalize_day_schedule(
+        list(quarter_buckets[today_date].values())
+    )
     q_next_slots, q_next_entries = _finalize_day_schedule(
-        quarter_buckets[tomorrow_date]
+        list(quarter_buckets[tomorrow_date].values())
     )
 
     h_current_price = _find_active_price(
@@ -371,16 +414,40 @@ def parse_spot_prices(
     )
 
 
+def _expected_day_hours(target_date: date, local_tz: tzinfo) -> int:
+    """Return the exact number of local hours (23, 24, or 25) in target_date."""
+    start_local = datetime(
+        target_date.year, target_date.month, target_date.day, tzinfo=local_tz
+    )
+    next_date = target_date + timedelta(days=1)
+    end_local = datetime(
+        next_date.year, next_date.month, next_date.day, tzinfo=local_tz
+    )
+    return int((end_local.astimezone(UTC) - start_local.astimezone(UTC)).total_seconds() // 3600)
+
+
 def is_complete_day(
     entries: list[dict[str, Any]],
     expected_date: date | None = None,
+    local_tz: tzinfo | None = None,
 ) -> bool:
-    """Return True if a day schedule holds a full day of hourly entries (>= 23h)."""
-    if len(entries) < MIN_COMPLETE_DAY_HOURS:
+    """Return True if a day schedule holds all hourly entries for expected_date."""
+    min_hours = (
+        _expected_day_hours(expected_date, local_tz)
+        if expected_date is not None and local_tz is not None
+        else MIN_COMPLETE_DAY_HOURS
+    )
+    if len(entries) < min_hours:
         return False
     if expected_date is not None and entries[0].get("date") != expected_date.isoformat():
         return False
     return True
+
+
+def is_day_ahead_window(now_local: datetime) -> bool:
+    """Return True if Nord Pool day-ahead publication time (13:00 CET/CEST) has passed."""
+    now_np = now_local.astimezone(NORD_POOL_TZ) if now_local.tzinfo is not None else now_local
+    return now_np.hour >= DAY_AHEAD_START_HOUR
 
 
 def compute_price_metrics(
@@ -522,13 +589,18 @@ def rollover_prices_data(
     )
     q_ref_avg, q_level, q_ratio = compute_price_metrics(q_current_price, q_curr)
 
+    current_month = data.current_month
+    ref_date = curr_date or prev_date
+    if ref_date is not None and ref_date[:7] != today_str[:7]:
+        current_month = None
+
     return (
         GreenelyPricesData(
             current_price=h_current_price,
             current_day=h_curr,
             next_day=h_next,
             previous_day=h_prev,
-            current_month=data.current_month,
+            current_month=current_month,
             price_level=h_level,
             reference_average=h_ref_avg,
             price_ratio=h_ratio,
@@ -556,16 +628,21 @@ def compute_next_prices_update_interval(
     has_current_day: bool,
     has_next_day: bool,
 ) -> timedelta:
-    """Compute the next cloud poll interval based on day-ahead publication status."""
+    """Compute the next cloud poll interval based on Nord Pool day-ahead publication."""
     if not has_current_day:
         return DAY_AHEAD_RETRY_INTERVAL
-    if now_local.hour >= DAY_AHEAD_START_HOUR and not has_next_day:
+    now_np = (
+        now_local.astimezone(NORD_POOL_TZ)
+        if now_local.tzinfo is not None
+        else now_local
+    )
+    if now_np.hour >= DAY_AHEAD_START_HOUR and not has_next_day:
         return DAY_AHEAD_RETRY_INTERVAL
-    if now_local.hour < DAY_AHEAD_START_HOUR and not has_next_day:
-        day_ahead_start = now_local.replace(
+    if now_np.hour < DAY_AHEAD_START_HOUR and not has_next_day:
+        day_ahead_start = now_np.replace(
             hour=DAY_AHEAD_START_HOUR, minute=0, second=5, microsecond=0
         )
-        until_day_ahead = day_ahead_start - now_local
+        until_day_ahead = _to_utc_cmp(day_ahead_start) - _to_utc_cmp(now_np)
         if until_day_ahead < PRICES_UPDATE_INTERVAL:
             return max(until_day_ahead, MIN_DYNAMIC_UPDATE_INTERVAL)
     return PRICES_UPDATE_INTERVAL

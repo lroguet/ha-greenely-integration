@@ -134,9 +134,8 @@ def install_ha_stubs() -> None:
             return self._entries.get(entry_id)
 
     class HomeAssistant:
-        config = types.SimpleNamespace(currency="SEK")
-
         def __init__(self):
+            self.config = types.SimpleNamespace(currency="SEK")
             self._time_change_listeners = []
             self.services = _FakeServiceRegistry()
             self.config_entries = _FakeConfigEntries()
@@ -194,6 +193,9 @@ def install_ha_stubs() -> None:
 
         async def async_set_unique_id(self, unique_id):
             self.unique_id = unique_id
+
+        def _async_current_ids(self, include_ignore: bool = True):
+            return set(self._configured_unique_ids)
 
         def _abort_if_unique_id_configured(self):
             if (
@@ -617,6 +619,7 @@ def install_ha_stubs() -> None:
         vol_mod.Required = lambda x, **kw: _Marker(x, kw.get("default"))  # type: ignore[attr-defined]
         vol_mod.Optional = lambda x, **kw: _Marker(x, kw.get("default"))  # type: ignore[attr-defined]
         vol_mod.In = lambda container: ("in", container)  # type: ignore[attr-defined]
+        vol_mod.Any = lambda *x: ("any", x)  # type: ignore[attr-defined]
         vol_mod.All = lambda *x: x  # type: ignore[attr-defined]
         vol_mod.Coerce = lambda x: x  # type: ignore[attr-defined]
         vol_mod.Range = lambda **kw: kw  # type: ignore[attr-defined]

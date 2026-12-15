@@ -43,11 +43,9 @@ VALID_DAYS: tuple[str, ...] = (*DAY_SEQUENCE, DAY_ALL)
 
 GET_PRICES_SCHEMA = vol.Schema(
     {
-        vol.Optional(ATTR_CONFIG_ENTRY): str,
-        vol.Optional(ATTR_RESOLUTION, default=RESOLUTION_HOURLY): vol.In(
-            VALID_RESOLUTIONS
-        ),
-        vol.Optional(ATTR_DAY, default=DAY_ALL): vol.In(VALID_DAYS),
+        vol.Optional(ATTR_CONFIG_ENTRY): vol.Any(None, str),
+        vol.Optional(ATTR_RESOLUTION, default=RESOLUTION_HOURLY): str,
+        vol.Optional(ATTR_DAY, default=DAY_ALL): str,
     }
 )
 
@@ -110,11 +108,22 @@ def _synthesize_slots(
 ) -> list[PriceSlot]:
     """Build PriceSlot objects from dict schedule entries when slots are absent."""
     slots: list[PriceSlot] = []
+    seen_utc: set[int] = set()
     for entry in entries:
-        start_local = datetime.strptime(
+        naive = datetime.strptime(
             f"{entry['date']} {entry['time']}", "%Y-%m-%d %H:%M"
-        ).replace(tzinfo=local_tz)
-        end_local = (start_local.astimezone(UTC) + duration).astimezone(local_tz)
+        )
+        t0 = naive.replace(tzinfo=local_tz, fold=0)
+        t1 = naive.replace(tzinfo=local_tz, fold=1)
+        t0_utc = t0.astimezone(UTC)
+        if t0.utcoffset() != t1.utcoffset() and int(t0_utc.timestamp()) in seen_utc:
+            start_local = t1
+            start_utc = t1.astimezone(UTC)
+        else:
+            start_local = t0
+            start_utc = t0_utc
+        seen_utc.add(int(start_utc.timestamp()))
+        end_local = (start_utc + duration).astimezone(local_tz)
         slots.append(
             PriceSlot(
                 start=start_local,

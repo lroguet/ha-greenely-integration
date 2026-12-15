@@ -188,9 +188,16 @@ class TestPricesCoordinator(unittest.TestCase):
         ):
             asyncio.run(fresh_coord._async_update_data())
 
-        # Auth error raises ConfigEntryAuthFailed
-        api.ensure_auth.side_effect = api_mod.GreenelyAuthError("expired")
-        with self.assertRaises(ConfigEntryAuthFailed):
+        # Auth error raises ConfigEntryAuthFailed (via API call, not eager ensure_auth)
+        api.get_spot_price.side_effect = api_mod.GreenelyAuthError("expired")
+        with (
+            patch.object(
+                coord_mod.dt_util,
+                "now",
+                return_value=datetime(2026, 11, 30, 0, 5, tzinfo=STOCKHOLM),
+            ),
+            self.assertRaises(ConfigEntryAuthFailed),
+        ):
             asyncio.run(coord._async_update_data())
 
     def test_compute_next_prices_update_interval(self) -> None:
@@ -528,7 +535,7 @@ class TestPricesCoordinator(unittest.TestCase):
         self.assertEqual(len(data1.next_day), 6)
         self.assertEqual(coord.update_interval, timedelta(minutes=15))
 
-        # 13:20 gets full (>= 23h) tomorrow -> switches back to 1h and skips later fetches
+        # 13:20 gets 23h for a normal 24h day (Nov 30) -> still partial, keeps 15m retry!
         api.get_spot_price.return_value = {
             "data": {**today_payload, **full_tomorrow_dst}
         }
@@ -537,18 +544,34 @@ class TestPricesCoordinator(unittest.TestCase):
             "now",
             return_value=datetime(2026, 11, 29, 13, 20, tzinfo=STOCKHOLM),
         ):
+            data_23h = asyncio.run(coord.async_refresh())
+        self.assertEqual(len(data_23h.next_day), 23)
+        self.assertEqual(coord.update_interval, timedelta(minutes=15))
+
+        # 13:35 gets full 24h tomorrow -> switches back to 1h and skips later fetches
+        full_tomorrow_24h = _make_day_spot_payload(
+            date(2026, 11, 30), hours=24, base_price=80000, key_offset=300
+        )
+        api.get_spot_price.return_value = {
+            "data": {**today_payload, **full_tomorrow_24h}
+        }
+        with patch.object(
+            coord_mod.dt_util,
+            "now",
+            return_value=datetime(2026, 11, 29, 13, 35, tzinfo=STOCKHOLM),
+        ):
             data2 = asyncio.run(coord.async_refresh())
-        self.assertEqual(len(data2.next_day), 23)
+        self.assertEqual(len(data2.next_day), 24)
         self.assertEqual(coord.update_interval, timedelta(hours=1))
-        self.assertEqual(api.get_spot_price.call_count, 2)
+        self.assertEqual(api.get_spot_price.call_count, 3)
 
         with patch.object(
             coord_mod.dt_util,
             "now",
-            return_value=datetime(2026, 11, 29, 14, 20, tzinfo=STOCKHOLM),
+            return_value=datetime(2026, 11, 29, 14, 35, tzinfo=STOCKHOLM),
         ):
             asyncio.run(coord.async_refresh())
-        self.assertEqual(api.get_spot_price.call_count, 2)
+        self.assertEqual(api.get_spot_price.call_count, 3)
 
     def test_calculate_average_price(self) -> None:
         self.assertIsNone(prices_mod.calculate_average_price([]))
@@ -1087,8 +1110,23 @@ class TestPricesCoordinator(unittest.TestCase):
             asyncio.run(coord.async_refresh())
         self.assertEqual(coord.update_interval, timedelta(seconds=35))
 
-        # Outage during ensure_auth at 13:00:05 raises UpdateFailed and resets interval to 15m
-        api.ensure_auth.side_effect = api_mod.GreenelyConnectionError("503")
+        # Outage during get_spot_price at 13:00:05 when cached today exists retains cache
+        # and resets interval to 15m; when no cache exists, raises UpdateFailed and resets to 15m
+        api.get_spot_price.side_effect = api_mod.GreenelyConnectionError("503")
+        with patch.object(
+            coord_mod.dt_util,
+            "now",
+            return_value=datetime(2026, 11, 29, 13, 0, 5, tzinfo=STOCKHOLM),
+        ):
+            retained = asyncio.run(coord.async_refresh())
+        self.assertEqual(len(retained.current_day), 24)
+        self.assertEqual(coord.update_interval, timedelta(minutes=15))
+
+        # Uncached spot-price ConnectionError with short interval raises UpdateFailed and resets to 15m
+        conn_api = MagicMock()
+        conn_api.get_spot_price.side_effect = api_mod.GreenelyConnectionError("503")
+        conn_coord = coord_mod.GreenelyPricesCoordinator(hass, conn_api, "123")
+        conn_coord.update_interval = timedelta(seconds=35)
         with (
             patch.object(
                 coord_mod.dt_util,
@@ -1097,8 +1135,8 @@ class TestPricesCoordinator(unittest.TestCase):
             ),
             self.assertRaises(UpdateFailed),
         ):
-            asyncio.run(coord.async_refresh())
-        self.assertEqual(coord.update_interval, timedelta(minutes=15))
+            asyncio.run(conn_coord.async_refresh())
+        self.assertEqual(conn_coord.update_interval, timedelta(minutes=15))
 
         # Uncached spot-price None failure with short interval also resets to 15m
         fresh_api = MagicMock()
@@ -1168,6 +1206,224 @@ class TestPricesCoordinator(unittest.TestCase):
             self.assertRaises(ConfigEntryAuthFailed),
         ):
             asyncio.run(coord._async_update_data())
+
+    def test_prices_stability_dst_non_epoch_ieee754_dedup_overflow_and_nordpool_tz(
+        self,
+    ) -> None:
+        from zoneinfo import ZoneInfo
+
+        # 1. DST fall-back with sequential (non-epoch) keys disambiguates fold=0 vs fold=1
+        fall_items = {}
+        for idx, (hour_str, price) in enumerate(
+            [
+                ("01:00", 110000),
+                ("02:00", 120000),  # CEST (+02:00)
+                ("02:00", 130000),  # CET (+01:00)
+                ("03:00", 140000),
+            ]
+        ):
+            fall_items[str(idx)] = {
+                "localtime": f"2026-10-25 {hour_str}",
+                "price": price,
+                "quarters_prices": {"quarter1": price + 100},
+            }
+        now_fold1 = datetime(2026, 10, 25, 2, 10, fold=1, tzinfo=STOCKHOLM)
+        parsed_fall = prices_mod.parse_spot_prices_data({"data": fall_items}, now_fold1)
+        self.assertEqual(len(parsed_fall.current_day), 4)
+        self.assertEqual(parsed_fall.current_price, 1.3)
+        self.assertEqual(parsed_fall.quarter_hourly_current_price, 1.301)
+        self.assertEqual(
+            parsed_fall.hourly_slots_current_day[1].start.isoformat(),
+            "2026-10-25T02:00:00+02:00",
+        )
+        self.assertEqual(
+            parsed_fall.hourly_slots_current_day[2].start.isoformat(),
+            "2026-10-25T02:00:00+01:00",
+        )
+
+        # 2. Millisecond epoch, overflow epoch, Unicode digit key, NaN/Inf, duplicate slots, -0.0
+        self.assertEqual(prices_mod.format_price(-0.1), 0.0)
+        self.assertEqual(str(prices_mod.format_price(-0.1)), "0.0")
+        self.assertIsNone(prices_mod.calculate_monthly_cost("not-a-dict"))  # type: ignore[arg-type]
+        self.assertIsNone(prices_mod._resolve_hour_start("bad", None, STOCKHOLM))
+        self.assertIsNone(
+            prices_mod._resolve_hour_start("0", "2026-03-29 02:00", STOCKHOLM)
+        )
+        self.assertIsNotNone(
+            prices_mod._resolve_hour_start("0", "2026-12-04 10:00", STOCKHOLM)
+        )
+
+        epoch_10 = int(datetime(2026, 12, 4, 9, 0, tzinfo=UTC).timestamp())
+        tricky_payload = {
+            "data": {
+                str(epoch_10 * 1000): {"price": 120000},  # ms epoch without localtime
+                str(epoch_10): {"localtime": "2026-12-04 10:00", "price": 125000},  # duplicate overrides
+                "99999999999999999999": {"localtime": "2026-12-04 11:00", "price": 100000},  # overflow epoch -> falls back to localtime
+                "²": {"localtime": "2026-12-04 12:00", "price": 110000},  # Unicode superscript digit
+                "nan_price": {"localtime": "2026-12-04 13:00", "price": float("nan")},
+                "inf_price": {"localtime": "2026-12-04 14:00", "price": float("inf")},
+                "quarters_only": {
+                    "localtime": "2026-12-04 15:00",
+                    "price": None,
+                    "quarters_prices": {"quarter1": 95000, "quarter2": float("nan")},
+                },
+            }
+        }
+        parsed_tricky = prices_mod.parse_spot_prices_data(
+            tricky_payload, datetime(2026, 12, 4, 10, 5, tzinfo=STOCKHOLM)
+        )
+        # 10:00 (deduped), 11:00, 12:00 -> 3 hourly slots; 15:00 has 1 valid quarter
+        self.assertEqual(len(parsed_tricky.current_day), 3)
+        self.assertEqual(parsed_tricky.current_price, 1.25)
+        self.assertEqual(len(parsed_tricky.quarter_hourly_current_day), 1)
+        self.assertEqual(parsed_tricky.quarter_hourly_current_day[0]["price"], 0.95)
+
+        # 3. IEEE 754 ratio consistency between classify_price_level and price_ratio
+        self.assertEqual(prices_mod.classify_price_level(0.27, 0.3), "cheap")
+        self.assertEqual(prices_mod.classify_price_level(1.134, 0.81), "very_expensive")
+
+        # 4. Exact DST day-length completeness in is_complete_day
+        spring_day = date(2026, 3, 29)
+        fall_day = date(2026, 10, 25)
+        normal_day = date(2026, 11, 30)
+        self.assertTrue(
+            prices_mod.is_complete_day(
+                [{"date": spring_day.isoformat()}] * 23, spring_day, STOCKHOLM
+            )
+        )
+        self.assertFalse(
+            prices_mod.is_complete_day(
+                [{"date": normal_day.isoformat()}] * 23, normal_day, STOCKHOLM
+            )
+        )
+        self.assertTrue(
+            prices_mod.is_complete_day(
+                [{"date": normal_day.isoformat()}] * 24, normal_day, STOCKHOLM
+            )
+        )
+        self.assertFalse(
+            prices_mod.is_complete_day(
+                [{"date": fall_day.isoformat()}] * 24, fall_day, STOCKHOLM
+            )
+        )
+        self.assertTrue(
+            prices_mod.is_complete_day(
+                [{"date": fall_day.isoformat()}] * 25, fall_day, STOCKHOLM
+            )
+        )
+
+        # 5. Nord Pool 13:00 CET/CEST timezone check (Helsinki EET +02:00 is +1h ahead of CET)
+        helsinki = ZoneInfo("Europe/Helsinki")
+        # 13:20 Helsinki == 12:20 Stockholm (40m05s before 13:00:05 CET -> NOT yet day-ahead!)
+        self.assertEqual(
+            prices_mod.compute_next_prices_update_interval(
+                datetime(2026, 11, 29, 13, 20, tzinfo=helsinki),
+                has_current_day=True,
+                has_next_day=False,
+            ),
+            timedelta(minutes=40, seconds=5),
+        )
+        # 14:05 Helsinki == 13:05 Stockholm (past 13:00 CET -> 15m retries)
+        self.assertEqual(
+            prices_mod.compute_next_prices_update_interval(
+                datetime(2026, 11, 29, 14, 5, tzinfo=helsinki),
+                has_current_day=True,
+                has_next_day=False,
+            ),
+            timedelta(minutes=15),
+        )
+
+    def test_prices_coordinator_empty_data_fallback_month_rollover_boundary_and_overnight(
+        self,
+    ) -> None:
+        hass = HomeAssistant()
+        api = MagicMock()
+        today = date(2026, 11, 30)
+        tomorrow = date(2026, 12, 1)
+        today_payload = _make_day_spot_payload(
+            today, base_price=100000, overrides={13: 140000, 14: 180000}
+        )
+        tomorrow_payload = _make_day_spot_payload(
+            tomorrow, base_price=90000, key_offset=100
+        )
+        api.get_spot_price.return_value = {"data": today_payload}
+        api.get_monthly_cost.return_value = {"0": {"cost": 25000000}}
+        coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
+
+        with patch.object(
+            coord_mod.dt_util,
+            "now",
+            return_value=datetime(2026, 11, 30, 10, 15, tzinfo=STOCKHOLM),
+        ):
+            asyncio.run(coord.async_refresh())
+        # Eager ensure_auth should NOT be called by coordinator
+        api.ensure_auth.assert_not_called()
+
+        # Empty {"data": {}} or {"data": None} at 13:20 must NOT wipe cached today's 24h schedule!
+        for bad_payload in ({"data": {}}, {"data": None}):
+            api.get_spot_price.return_value = bad_payload
+            with patch.object(
+                coord_mod.dt_util,
+                "now",
+                return_value=datetime(2026, 11, 30, 13, 20, tzinfo=STOCKHOLM),
+            ):
+                kept = asyncio.run(coord.async_refresh())
+            self.assertEqual(len(kept.current_day), 24)
+            self.assertEqual(kept.current_price, 1.4)
+            self.assertEqual(coord.update_interval, timedelta(minutes=15))
+
+        # Boundary-crossing race: poll starts at 13:59:59, finishes at 14:00:02 -> returns 14:00 price!
+        api.get_spot_price.return_value = {
+            "data": {**today_payload, **tomorrow_payload}
+        }
+        now_calls = iter(
+            [
+                datetime(2026, 11, 30, 13, 59, 59, tzinfo=STOCKHOLM),
+                datetime(2026, 11, 30, 14, 0, 2, tzinfo=STOCKHOLM),
+            ]
+        )
+        with patch.object(coord_mod.dt_util, "now", side_effect=lambda _tz=None: next(now_calls)):
+            boundary_data = asyncio.run(coord.async_refresh())
+        self.assertEqual(boundary_data.current_price, 1.8)
+
+        # Month rollover (Nov 30 -> Dec 1 00:05): rollover clears stale Nov current_month,
+        # and post-midnight spot outage with complete cached Dec 1 does NOT spin at 15m overnight!
+        rolled_dec1, _ = prices_mod.rollover_prices_data(
+            boundary_data, datetime(2026, 12, 1, 0, 0, 1, tzinfo=STOCKHOLM)
+        )
+        self.assertIsNone(rolled_dec1.current_month)
+
+        api.get_spot_price.return_value = None
+        api.get_monthly_cost.return_value = None
+        with patch.object(
+            coord_mod.dt_util,
+            "now",
+            return_value=datetime(2026, 12, 1, 0, 5, tzinfo=STOCKHOLM),
+        ):
+            dec1_data = asyncio.run(coord.async_refresh())
+        # Complete Dec 1 schedule retained, stale Nov monthly cost cleared, 1h interval (no 15m storm)
+        self.assertEqual(len(dec1_data.current_day), 24)
+        self.assertIsNone(dec1_data.current_month)
+        self.assertEqual(coord.update_interval, timedelta(hours=1))
+
+        # Month-boundary crossing during HTTP I/O (Nov 30 23:59:59 -> Dec 1 00:00:02) clears Nov current_month
+        cross_coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
+        api.get_spot_price.return_value = {
+            "data": {**today_payload, **tomorrow_payload}
+        }
+        api.get_monthly_cost.return_value = {"0": {"cost": 30000000}}
+        cross_now = iter(
+            [
+                datetime(2026, 11, 30, 23, 59, 59, tzinfo=STOCKHOLM),
+                datetime(2026, 12, 1, 0, 0, 2, tzinfo=STOCKHOLM),
+            ]
+        )
+        with patch.object(
+            coord_mod.dt_util, "now", side_effect=lambda _tz=None: next(cross_now)
+        ):
+            crossed = asyncio.run(cross_coord.async_refresh())
+        self.assertIsNone(crossed.current_month)
+        self.assertEqual(crossed.current_day[0]["date"], "2026-12-01")
 
 
 if __name__ == "__main__":

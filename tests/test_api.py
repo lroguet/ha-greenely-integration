@@ -488,6 +488,130 @@ class TestGreenelyApi(unittest.TestCase):
                 len(client.get_hourly_cost(date(2026, 11, 28), date(2026, 11, 29))), 1
             )
 
+    def test_api_stability_missing_data_key_token_strip_cost_fallback_and_encoding(
+        self,
+    ) -> None:
+        client = api_mod.GreenelyApi("user@example.com", "secret")
+        client.set_facility_id(" fac/1 ")
+
+        # Login strips whitespace from JWT and avoids double-prefixing
+        padded_jwt = _make_jwt(int(time.time()) + 3600)
+        ok_login = MagicMock(status_code=200)
+        ok_login.json.return_value = {"jwt": f"  {padded_jwt}\n"}
+        with patch.object(api_mod.httpx, "post", return_value=ok_login):
+            client.ensure_auth()
+        self.assertEqual(client._jwt, f"JWT {padded_jwt}")
+        self.assertNotIn("Authorization", client._headers)
+
+        prefixed_login = MagicMock(status_code=200)
+        prefixed_login.json.return_value = {"jwt": f"JWT {padded_jwt}"}
+        with patch.object(api_mod.httpx, "post", return_value=prefixed_login):
+            client._login_unlocked()
+        self.assertEqual(client._jwt, f"JWT {padded_jwt}")
+
+        # _jwt_is_expiring handles NaN/Inf exp claims safely
+        nan_exp = base64.urlsafe_b64encode(b'{"exp": NaN}').decode().rstrip("=")
+        self.assertFalse(api_mod._jwt_is_expiring(f"JWT a.{nan_exp}.c"))
+        inf_exp = base64.urlsafe_b64encode(b'{"exp": Infinity}').decode().rstrip("=")
+        self.assertFalse(api_mod._jwt_is_expiring(f"JWT a.{inf_exp}.c"))
+
+        # URL-encodes facility_id in request paths
+        ok_empty = MagicMock(status_code=200)
+        ok_empty.json.return_value = {"data": {}}
+        with patch.object(client, "_get", return_value=ok_empty) as mock_get:
+            client.get_spot_price(date(2026, 11, 29))
+        self.assertIn("/facilities/fac%2F1/spot-price", mock_get.call_args.args[0])
+
+        # HTTP 200 JSON missing "data" key must return None (not silent empty dict/list)
+        missing_data = MagicMock(status_code=200)
+        missing_data.json.return_value = {"error": "maintenance"}
+        with patch.object(client, "_get", return_value=missing_data):
+            self.assertIsNone(client.get_monthly_cost(date(2026, 11, 29)))
+            self.assertIsNone(
+                client.get_hourly_usage(date(2026, 11, 28), date(2026, 11, 29))
+            )
+            self.assertIsNone(
+                client.get_hourly_cost(date(2026, 11, 28), date(2026, 11, 29))
+            )
+            self.assertIsNone(client.get_facility_id())
+            self.assertIsNone(client.get_facility_ids())
+
+        # get_hourly_cost only tries fallback URL on HTTP 400/422, not on None/503/429/403
+        for fail_resp in (
+            None,
+            MagicMock(status_code=503, text="unavailable"),
+            MagicMock(status_code=429, text="rate limited"),
+            MagicMock(status_code=403, text="forbidden"),
+        ):
+            with patch.object(client, "_get", return_value=fail_resp) as mock_get:
+                self.assertIsNone(
+                    client.get_hourly_cost(date(2026, 11, 28), date(2026, 11, 29))
+                )
+            self.assertEqual(mock_get.call_count, 1)
+
+        # HTTP 422 still triggers fallback URL without operation=sum
+        unprocessable = MagicMock(status_code=422, text="unprocessable")
+        ok_cost = MagicMock(status_code=200)
+        ok_cost.json.return_value = {"data": []}
+        with patch.object(
+            client, "_get", side_effect=[unprocessable, ok_cost]
+        ) as mock_get:
+            self.assertEqual(
+                client.get_hourly_cost(date(2026, 11, 28), date(2026, 11, 29)), []
+            )
+        self.assertEqual(mock_get.call_count, 2)
+
+        # ensure_auth(force_check=True) only re-logs in on 401/403; 404/302 raises ConnectionError
+        for unexpected_status in (302, 404, 429, 500):
+            resp = MagicMock(status_code=unexpected_status, text="err")
+            with (
+                patch.object(client, "_raw_get", return_value=resp),
+                patch.object(api_mod.httpx, "post") as mock_post,
+                self.assertRaises(api_mod.GreenelyConnectionError),
+            ):
+                client.ensure_auth(force_check=True)
+            mock_post.assert_not_called()
+
+        # get_facility_id ignores empty string / whitespace / bool facility IDs
+        weird_facs = MagicMock(status_code=200)
+        weird_facs.json.return_value = {
+            "data": [
+                {"id": "", "is_primary": True},
+                {"id": "   ", "is_primary": True},
+                {"id": True, "is_primary": True},
+                {"id": 777, "is_primary": False},
+            ]
+        }
+        with patch.object(client, "_get", return_value=weird_facs):
+            self.assertEqual(client.get_facility_id(), "777")
+
+    def test_api_get_passes_snapshot_auth_header_without_header_race(self) -> None:
+        client = api_mod.GreenelyApi("user@example.com", "secret")
+        old_jwt = f"JWT {_make_jwt(int(time.time()) + 3600)}"
+        fresh_jwt = _make_jwt(int(time.time()) + 7200)
+        client._jwt = old_jwt
+
+        sent_auth_headers: list[str] = []
+        unauth = MagicMock(status_code=401, text="Unauthorized")
+        ok_data = MagicMock(status_code=200)
+        ok_data.json.return_value = {"data": {}}
+        ok_login = MagicMock(status_code=200)
+        ok_login.json.return_value = {"jwt": fresh_jwt}
+
+        def fake_httpx_get(_url, *, headers, timeout):
+            sent_auth_headers.append(headers["Authorization"])
+            return unauth if len(sent_auth_headers) == 1 else ok_data
+
+        with (
+            patch.object(api_mod.httpx, "get", side_effect=fake_httpx_get),
+            patch.object(api_mod.httpx, "post", return_value=ok_login),
+        ):
+            resp = client._get("https://api2.greenely.com/v1/facilities/555/spot-price")
+
+        self.assertIs(resp, ok_data)
+        self.assertEqual(sent_auth_headers, [old_jwt, f"JWT {fresh_jwt}"])
+        self.assertNotIn("Authorization", client._headers)
+
 
 if __name__ == "__main__":
     unittest.main()

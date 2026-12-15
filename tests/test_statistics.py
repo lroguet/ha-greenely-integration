@@ -1018,18 +1018,21 @@ class TestStatisticsCoordinator(unittest.TestCase):
     def test_auth_error_raises_config_entry_auth_failed(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.ensure_auth.side_effect = api_mod.GreenelyAuthError("rejected")
+        api.get_hourly_usage.side_effect = api_mod.GreenelyAuthError("rejected")
         coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass,
             api=api,
             facility_id="42",
             backfill_days=7,
         )
-        with self.assertRaises(ConfigEntryAuthFailed):
+        with (
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            self.assertRaises(ConfigEntryAuthFailed),
+        ):
             asyncio.run(coord._async_update_data())
 
         # Auth error surfaced during get_hourly_cost must also trigger ConfigEntryAuthFailed
-        api.ensure_auth.side_effect = None
+        api.get_hourly_usage.side_effect = None
         api.get_hourly_usage.return_value = {}
         api.get_hourly_cost.side_effect = api_mod.GreenelyAuthError("rejected")
         with (
@@ -1041,14 +1044,17 @@ class TestStatisticsCoordinator(unittest.TestCase):
     def test_connection_error_raises_update_failed(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.ensure_auth.side_effect = api_mod.GreenelyConnectionError("timeout")
+        api.get_hourly_usage.side_effect = api_mod.GreenelyConnectionError("timeout")
         coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass,
             api=api,
             facility_id="42",
             backfill_days=7,
         )
-        with self.assertRaises(UpdateFailed):
+        with (
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            self.assertRaises(UpdateFailed),
+        ):
             asyncio.run(coord._async_update_data())
 
     def test_clock_aligned_polling_and_single_hour_behind_retry(self) -> None:
@@ -1332,6 +1338,9 @@ class TestStatisticsCoordinator(unittest.TestCase):
         self.assertEqual(coord.update_interval, timedelta(minutes=20, seconds=jitter))
 
         # 7b. Empty initial backfill (no finalized entries) -> 17:15 + jitter
+        empty_coord = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass, api=api, facility_id=facility_id, backfill_days=7
+        )
         api.get_hourly_usage.return_value = {}
         api.get_hourly_cost.return_value = {}
         with (
@@ -1339,8 +1348,8 @@ class TestStatisticsCoordinator(unittest.TestCase):
             patch.object(coord_mod, "get_last_statistics", return_value={}),
             patch.object(coord_mod, "async_add_external_statistics"),
         ):
-            asyncio.run(coord.async_refresh())
-        self.assertEqual(coord.update_interval, timedelta(hours=1, seconds=jitter))
+            asyncio.run(empty_coord.async_refresh())
+        self.assertEqual(empty_coord.update_interval, timedelta(hours=1, seconds=jitter))
 
     def test_statistics_coordinator_resets_short_update_interval_on_outage(
         self,
@@ -1353,12 +1362,13 @@ class TestStatisticsCoordinator(unittest.TestCase):
             hass=hass, api=api, facility_id=facility_id, backfill_days=7
         )
 
-        # Simulate a shortened interval (e.g. 5m gap before :15) followed by an auth outage at 16:15
+        # Simulate a shortened interval (e.g. 5m gap before :15) followed by an outage at 16:15
         coord.update_interval = timedelta(minutes=5)
         now_1615 = datetime(2026, 12, 9, 16, 15, 0, tzinfo=STOCKHOLM)
-        api.ensure_auth.side_effect = api_mod.GreenelyConnectionError("503")
+        api.get_hourly_usage.side_effect = api_mod.GreenelyConnectionError("503")
         with (
             patch.object(coord_mod.dt_util, "now", return_value=now_1615),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
             self.assertRaises(UpdateFailed),
         ):
             asyncio.run(coord.async_refresh())
@@ -1366,7 +1376,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
 
         # Consumption fetch returning None (UpdateFailed) also resets to next-hour :15 + jitter
         coord.update_interval = timedelta(minutes=5)
-        api.ensure_auth.side_effect = None
+        api.get_hourly_usage.side_effect = None
         api.get_hourly_usage.return_value = None
         with (
             patch.object(coord_mod.dt_util, "now", return_value=now_1615),
@@ -1467,6 +1477,149 @@ class TestStatisticsCoordinator(unittest.TestCase):
             any("Backfilling 365 days" in msg for msg in cm_recover.output)
         )
         self.assertTrue(any("recovered" in msg for msg in cm_recover.output))
+
+    def test_parse_hourly_entries_dst_spring_placeholder_and_out_of_order_safety(
+        self,
+    ) -> None:
+        # Spring-forward placeholder row for non-existent 02:00 must NOT shift 03:00 -> 04:00
+        spring_with_placeholder = {
+            "0": {"localtime": "2026-03-29 01:00", "usage": 1000},
+            "1": {"localtime": "2026-03-29 02:00", "usage": None},
+            "2": {"localtime": "2026-03-29 03:00", "usage": 1500},
+            "3": {"localtime": "2026-03-29 04:00", "usage": 2000},
+        }
+        self.assertEqual(
+            stats_mod.parse_hourly_entries(spring_with_placeholder, "usage", STOCKHOLM),
+            [
+                (datetime(2026, 3, 29, 0, 0, tzinfo=UTC), 1.0),
+                (datetime(2026, 3, 29, 1, 0, tzinfo=UTC), 1.5),
+                (datetime(2026, 3, 29, 2, 0, tzinfo=UTC), 2.0),
+            ],
+        )
+
+        # Out-of-order and duplicate naive rows on a normal day must NOT shift timestamps +1h
+        out_of_order = [
+            {"localtime": "2026-11-27 12:00", "usage": 1200},
+            {"localtime": "2026-11-27 11:00", "usage": 1100},
+            {"localtime": "2026-11-27 12:00", "usage": 1250},
+        ]
+        self.assertEqual(
+            stats_mod.parse_hourly_entries(out_of_order, "usage", STOCKHOLM),
+            [
+                (datetime(2026, 11, 27, 10, 0, tzinfo=UTC), 1.1),
+                (datetime(2026, 11, 27, 11, 0, tzinfo=UTC), 1.25),
+            ],
+        )
+
+        # Overflow/NaN/Inf/Unicode epoch keys and NaN/Inf values are safely ignored
+        self.assertIsNone(stats_mod._parse_epoch_value(float("nan")))
+        self.assertIsNone(stats_mod._parse_epoch_value(float("inf")))
+        self.assertIsNone(stats_mod._parse_epoch_value("99999999999999999999"))
+        self.assertIsNone(stats_mod._parse_epoch_value("²"))
+        bad_vals = [
+            {"localtime": "2026-11-27 10:00", "usage": float("nan")},
+            {"localtime": "2026-11-27 11:00", "usage": float("inf")},
+            {"localtime": "2026-11-27 12:00", "usage": 1000},
+        ]
+        self.assertEqual(
+            stats_mod.parse_hourly_entries(bad_vals, "usage", STOCKHOLM),
+            [(datetime(2026, 11, 27, 11, 0, tzinfo=UTC), 1.0)],
+        )
+
+    def test_extract_last_stat_and_build_statistic_data_defensive_cases(self) -> None:
+        self.assertEqual(stats_mod.extract_last_stat(None, "s1"), (None, 0.0))  # type: ignore[arg-type]
+        self.assertEqual(stats_mod.extract_last_stat({}, "s1"), (None, 0.0))
+        self.assertEqual(
+            stats_mod.extract_last_stat({"s1": [{"start": None, "sum": 10.0}]}, "s1"),
+            (None, 0.0),
+        )
+        # Null or bool or NaN sum with valid start must NOT return (start_ts, 0.0)
+        for bad_sum in (None, True, float("nan"), "bad"):
+            self.assertEqual(
+                stats_mod.extract_last_stat(
+                    {"s1": [{"start": 1700000000, "sum": bad_sum}]}, "s1"
+                ),
+                (None, 0.0),
+            )
+        self.assertEqual(
+            stats_mod.extract_last_stat(
+                {"s1": [{"start": 1700000000, "sum": 42.5}]}, "s1"
+            ),
+            (1700000000, 42.5),
+        )
+
+        # Unsorted entries passed directly to build_statistic_data are sorted chronologically
+        h1 = datetime(2025, 11, 28, 0, 0, tzinfo=UTC)
+        h2 = datetime(2025, 11, 28, 1, 0, tzinfo=UTC)
+        built = stats_mod.build_statistic_data([(h2, 2.0), (h1, 1.0)], None, 0.0)
+        self.assertEqual([r["start"] for r in built], [h1 - timedelta(hours=1), h1, h2])
+        self.assertEqual([r["sum"] for r in built], [0.0, 1.0, 3.0])
+
+    def test_pending_initial_backfill_prevents_sum_reset_before_recorder_commit(
+        self,
+    ) -> None:
+        hass = HomeAssistant()
+        api = MagicMock()
+        api.get_hourly_usage.return_value = {
+            "0": {"localtime": "2026-11-27 22:00", "usage": 1000},
+            "1": {"localtime": "2026-11-27 23:00", "usage": 2000},
+        }
+        api.get_hourly_cost.return_value = {}
+        coord = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass, api=api, facility_id="99", backfill_days=365
+        )
+        fixed_now = datetime(2026, 11, 28, 14, 15, tzinfo=STOCKHOLM)
+        add_mock = MagicMock()
+
+        # Poll 1: queues initial 365-day backfill
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics", add_mock),
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertEqual(add_mock.call_count, 1)
+
+        # Poll 2 runs before recorder has committed Poll 1 (get_last_statistics still {}):
+        # MUST NOT queue a second 7-day backfill resetting sums to 0.0!
+        api.get_hourly_usage.reset_mock()
+        add_mock.reset_mock()
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics", add_mock),
+        ):
+            asyncio.run(coord.async_refresh())
+        api.get_hourly_usage.assert_not_called()
+        add_mock.assert_not_called()
+
+        # Once recorder commits (get_last_statistics returns last row), pending state clears
+        consumption_id = "greenely_energy:99_electricity_consumption"
+        last_dt = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(
+                coord_mod,
+                "get_last_statistics",
+                side_effect=[
+                    {consumption_id: [{"start": last_dt, "sum": 3.0}]},
+                    {},
+                ],
+            ),
+            patch.object(
+                coord_mod,
+                "statistics_during_period",
+                side_effect=[
+                    {consumption_id: [{"start": last_dt, "sum": 3.0}]},
+                    {consumption_id: [{"change": True}, {"change": 3.0}]},
+                ],
+            ),
+            patch.object(coord_mod, "async_add_external_statistics", add_mock),
+        ):
+            data = asyncio.run(coord.async_refresh())
+        self.assertEqual(data.yesterday_usage_kwh, 3.0)
+        # Up-to-date refresh must not call ensure_auth eagerly
+        api.ensure_auth.assert_not_called()
 
 
 if __name__ == "__main__":

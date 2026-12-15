@@ -31,7 +31,12 @@ from homeassistant.helpers.selector import (
     TextSelectorType,
 )
 
-from .api import GreenelyApi, GreenelyAuthError, GreenelyConnectionError
+from .api import (
+    GreenelyApi,
+    GreenelyAuthError,
+    GreenelyConnectionError,
+    _is_valid_facility_id,
+)
 from .const import (
     DEFAULT_STATISTICS_BACKFILL_DAYS,
     DOMAIN,
@@ -121,7 +126,7 @@ class GreenelyHub:
         valid_facilities = [
             facility
             for facility in facilities
-            if isinstance(facility, dict) and facility.get("id") is not None
+            if isinstance(facility, dict) and _is_valid_facility_id(facility.get("id"))
         ]
         if not valid_facilities:
             raise NoFacilities
@@ -155,7 +160,7 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
         """Step 1: Collect Greenely email and password, then fetch facilities."""
         errors: dict[str, str] = {}
         if user_input is not None:
-            email = user_input[CONF_EMAIL]
+            email = user_input[CONF_EMAIL].strip()
             password = user_input[CONF_PASSWORD]
             hub = GreenelyHub(self.hass, email, password)
             try:
@@ -188,41 +193,56 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Step 2: Let the user choose which Greenely facility to configure."""
-        facility_by_id = {str(f["id"]): f for f in self._facilities}
-        facility_options = {
-            fid: format_facility_label(facility)
-            for fid, facility in facility_by_id.items()
+        configured_ids = {
+            str(uid) for uid in self._async_current_ids() if uid is not None
         }
+        available_facilities = [
+            f
+            for f in self._facilities
+            if str(f["id"]).strip() not in configured_ids
+        ]
+        facility_by_id = {str(f["id"]).strip(): f for f in self._facilities}
+        errors: dict[str, str] = {}
 
         if user_input is not None:
-            selected_id = str(user_input[GREENELY_FACILITY_ID])
-            facility = facility_by_id[selected_id]
+            selected_id = str(user_input[GREENELY_FACILITY_ID]).strip()
+            facility = facility_by_id.get(selected_id)
+            if facility is not None:
+                await self.async_set_unique_id(selected_id)
+                self._abort_if_unique_id_configured()
 
-            await self.async_set_unique_id(selected_id)
-            self._abort_if_unique_id_configured()
+                stored_facility_id: int | str = (
+                    int(selected_id)
+                    if selected_id.isascii() and selected_id.isdigit()
+                    else selected_id
+                )
+                return self.async_create_entry(
+                    title=format_entry_title(facility),
+                    data={
+                        CONF_EMAIL: self._email,
+                        CONF_PASSWORD: self._password,
+                        GREENELY_FACILITY_ID: stored_facility_id,
+                    },
+                    options={
+                        GREENELY_ENERGY_STATISTICS: True,
+                        GREENELY_STATISTICS_BACKFILL_DAYS: DEFAULT_STATISTICS_BACKFILL_DAYS,
+                        GREENELY_PRICES: True,
+                    },
+                )
+            errors["base"] = "unknown"
 
-            stored_facility_id: int | str = (
-                int(selected_id) if selected_id.isdigit() else selected_id
-            )
-            return self.async_create_entry(
-                title=format_entry_title(facility),
-                data={
-                    CONF_EMAIL: self._email,
-                    CONF_PASSWORD: self._password,
-                    GREENELY_FACILITY_ID: stored_facility_id,
-                },
-                options={
-                    GREENELY_ENERGY_STATISTICS: True,
-                    GREENELY_STATISTICS_BACKFILL_DAYS: DEFAULT_STATISTICS_BACKFILL_DAYS,
-                    GREENELY_PRICES: True,
-                },
-            )
+        if not available_facilities:
+            return self.async_abort(reason="already_configured")
 
+        facility_options = {
+            str(facility["id"]).strip(): format_facility_label(facility)
+            for facility in available_facilities
+        }
         primary = next(
-            (f for f in self._facilities if f.get("is_primary") is True),
-            self._facilities[0],
+            (f for f in available_facilities if f.get("is_primary") is True),
+            available_facilities[0],
         )
-        default_facility_id = str(primary["id"])
+        default_facility_id = str(primary["id"]).strip()
 
         data_schema = vol.Schema(
             {
@@ -239,7 +259,9 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
                 ),
             }
         )
-        return self.async_show_form(step_id="facility", data_schema=data_schema)
+        return self.async_show_form(
+            step_id="facility", data_schema=data_schema, errors=errors
+        )
 
     async def async_step_reauth(
         self, entry_data: Mapping[str, Any]
@@ -255,7 +277,7 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
         errors: dict[str, str] = {}
 
         if user_input is not None:
-            email = user_input[CONF_EMAIL]
+            email = user_input[CONF_EMAIL].strip()
             password = user_input[CONF_PASSWORD]
             hub = GreenelyHub(self.hass, email, password)
             try:
@@ -270,14 +292,17 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
                 _LOGGER.exception("Unexpected exception during Greenely reauth")
                 errors["base"] = "unknown"
             else:
-                configured_facility_id = (
-                    reauth_entry.data.get(GREENELY_FACILITY_ID)
-                    or reauth_entry.options.get(GREENELY_FACILITY_ID)
-                )
-                facility_ids = {str(f["id"]) for f in facilities}
+                configured_facility_id = reauth_entry.data.get(GREENELY_FACILITY_ID)
+                if configured_facility_id is None:
+                    configured_facility_id = reauth_entry.options.get(
+                        GREENELY_FACILITY_ID
+                    )
+                if configured_facility_id is None:
+                    configured_facility_id = getattr(reauth_entry, "unique_id", None)
+                facility_ids = {str(f["id"]).strip() for f in facilities}
                 if (
                     configured_facility_id is not None
-                    and str(configured_facility_id) not in facility_ids
+                    and str(configured_facility_id).strip() not in facility_ids
                 ):
                     return self.async_abort(reason="wrong_account")
 
@@ -353,7 +378,10 @@ class GreenelyOptionsFlow(OptionsFlow):
                 ),
                 vol.Optional(
                     GREENELY_PRICES,
-                    default=self.config_entry.options.get(GREENELY_PRICES, True),
+                    default=self.config_entry.options.get(
+                        GREENELY_PRICES,
+                        self.config_entry.data.get(GREENELY_PRICES, True),
+                    ),
                 ): BooleanSelector(),
             }
         )

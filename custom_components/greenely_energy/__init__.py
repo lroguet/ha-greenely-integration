@@ -55,17 +55,19 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
 
     api = GreenelyApi(email, password)
 
-    configured_facility_id = (
-        entry.data.get(GREENELY_FACILITY_ID)
-        or entry.options.get(GREENELY_FACILITY_ID)
+    configured_facility_id = entry.data.get(GREENELY_FACILITY_ID)
+    if configured_facility_id is None:
+        configured_facility_id = entry.options.get(GREENELY_FACILITY_ID)
+    has_configured_facility = (
+        configured_facility_id is not None and bool(str(configured_facility_id).strip())
     )
-    if configured_facility_id:
+    if has_configured_facility:
         api.set_facility_id(configured_facility_id)
 
     try:
         await hass.async_add_executor_job(api.ensure_auth)
-        if configured_facility_id:
-            facility_id = str(configured_facility_id)
+        if has_configured_facility:
+            facility_id = str(configured_facility_id).strip()
         else:
             fetched_facility_id = await hass.async_add_executor_job(
                 api.get_facility_id
@@ -118,6 +120,9 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
         # its periodic hourly refresh timer active even if sensors are disabled.
         entry.async_on_unload(statistics_coordinator.async_add_listener(lambda: None))
     if prices_coordinator is not None:
+        # Keep prices polling active for greenely_energy.get_prices even when
+        # all price sensors are disabled in the entity registry.
+        entry.async_on_unload(prices_coordinator.async_add_listener(lambda: None))
         entry.async_on_unload(
             prices_coordinator.async_register_price_boundary_listener()
         )
@@ -130,7 +135,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
     )
     entry.async_on_unload(entry.add_update_listener(async_update_options))
 
-    await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    try:
+        await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
+    except Exception:
+        if statistics_coordinator is not None:
+            await statistics_coordinator.async_shutdown()
+        if prices_coordinator is not None:
+            await prices_coordinator.async_shutdown()
+        raise
     return True
 
 

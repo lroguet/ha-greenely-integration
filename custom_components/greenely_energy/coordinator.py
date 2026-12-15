@@ -25,15 +25,15 @@ from .api import GreenelyApi, GreenelyAuthError, GreenelyConnectionError
 from .const import DEFAULT_STATISTICS_BACKFILL_DAYS, DOMAIN
 from .prices import (
     DAY_AHEAD_RETRY_INTERVAL,
-    DAY_AHEAD_START_HOUR,
     MONTHLY_COST_REFRESH_INTERVAL,
     MONTHLY_COST_REFRESH_TOLERANCE,
     PRICES_UPDATE_INTERVAL,
     QUARTER_BOUNDARY_MINUTES,
     GreenelyPricesData,
-    is_complete_day,
     calculate_monthly_cost,
     compute_next_prices_update_interval,
+    is_complete_day,
+    is_day_ahead_window,
     parse_spot_prices_data,
     rollover_prices_data,
 )
@@ -86,6 +86,7 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
         self._facility_id = str(facility_id)
         self._last_spot_price_date: date | None = None
         self._last_monthly_cost_fetch: datetime | None = None
+        self._last_monthly_cost_month: tuple[int, int] | None = None
         self._spot_fetch_unavailable: bool = False
         self._monthly_cost_unavailable: bool = False
 
@@ -93,19 +94,26 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
         """Return True if we should fetch fresh spot prices from the Greenely API."""
         today_local = now_local.date()
         tomorrow_local = today_local + timedelta(days=1)
-        if self.data is None or not is_complete_day(self.data.current_day, today_local):
+        local_tz = now_local.tzinfo
+        if self.data is None or not is_complete_day(
+            self.data.current_day, today_local, local_tz
+        ):
             return True
         if self._last_spot_price_date != today_local:
             return True
-        if now_local.hour >= DAY_AHEAD_START_HOUR and not is_complete_day(
-            self.data.next_day, tomorrow_local
+        if is_day_ahead_window(now_local) and not is_complete_day(
+            self.data.next_day, tomorrow_local, local_tz
         ):
             return True
         return False
 
-    def _should_fetch_monthly_cost(self, now_utc: datetime) -> bool:
-        """Return True if at least one hour has elapsed since the last monthly cost poll."""
+    def _should_fetch_monthly_cost(
+        self, now_local: datetime, now_utc: datetime
+    ) -> bool:
+        """Return True if a new month started or at least one hour has elapsed."""
         if self._last_monthly_cost_fetch is None:
+            return True
+        if self._last_monthly_cost_month != (now_local.year, now_local.month):
             return True
         elapsed = now_utc - self._last_monthly_cost_fetch
         return elapsed >= (MONTHLY_COST_REFRESH_INTERVAL - MONTHLY_COST_REFRESH_TOLERANCE)
@@ -149,9 +157,15 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
         spot_fetch_failed = False
 
         try:
-            await self.hass.async_add_executor_job(self._api.ensure_auth)
-
             if self._should_fetch_spot_prices(now_local):
+                rolled_fallback: GreenelyPricesData | None = None
+                if self.data is not None:
+                    candidate, needs_refresh = rollover_prices_data(
+                        self.data, now_local
+                    )
+                    if not needs_refresh and candidate.current_day:
+                        rolled_fallback = candidate
+
                 spot_err: GreenelyConnectionError | None = None
                 try:
                     spot_price_data = await self.hass.async_add_executor_job(
@@ -161,15 +175,17 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
                     spot_price_data = None
                     spot_err = err
 
-                if spot_price_data is None or "data" not in spot_price_data:
-                    rolled_fallback: GreenelyPricesData | None = None
-                    if self.data is not None:
-                        candidate, needs_refresh = rollover_prices_data(
-                            self.data, now_local
-                        )
-                        if not needs_refresh and candidate.current_day:
-                            rolled_fallback = candidate
+                parsed_spot: GreenelyPricesData | None = None
+                if spot_price_data is not None and isinstance(
+                    spot_price_data.get("data"), dict
+                ):
+                    candidate_parsed = parse_spot_prices_data(
+                        spot_price_data, now_local
+                    )
+                    if candidate_parsed.current_day or rolled_fallback is None:
+                        parsed_spot = candidate_parsed
 
+                if parsed_spot is None:
                     if rolled_fallback is not None:
                         if not self._spot_fetch_unavailable:
                             _LOGGER.warning(
@@ -187,14 +203,15 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
                     if self._spot_fetch_unavailable:
                         _LOGGER.info("Fetching Greenely spot price data recovered")
                         self._spot_fetch_unavailable = False
-                    prices_data = parse_spot_prices_data(spot_price_data, now_local)
-                    if is_complete_day(prices_data.current_day, today_local):
+                    prices_data = parsed_spot
+                    if is_complete_day(prices_data.current_day, today_local, local_tz):
                         self._last_spot_price_date = today_local
             else:
                 assert self.data is not None
                 prices_data, _ = rollover_prices_data(self.data, now_local)
 
-            if self._should_fetch_monthly_cost(now_utc):
+            current_year_month = (now_local.year, now_local.month)
+            if self._should_fetch_monthly_cost(now_local, now_utc):
                 try:
                     monthly_data = await self.hass.async_add_executor_job(
                         self._api.get_monthly_cost, today_local
@@ -207,6 +224,7 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
                         self._monthly_cost_unavailable = False
                     current_month = calculate_monthly_cost(monthly_data)
                     self._last_monthly_cost_fetch = now_utc
+                    self._last_monthly_cost_month = current_year_month
                 else:
                     if not self._monthly_cost_unavailable:
                         _LOGGER.warning(
@@ -214,7 +232,12 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
                         )
                         self._monthly_cost_unavailable = True
                     current_month = (
-                        self.data.current_month if self.data is not None else None
+                        self.data.current_month
+                        if (
+                            self.data is not None
+                            and self._last_monthly_cost_month == current_year_month
+                        )
+                        else None
                     )
             else:
                 current_month = (
@@ -231,15 +254,33 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
             self.update_interval = DAY_AHEAD_RETRY_INTERVAL
             raise
 
-        if spot_fetch_failed:
+        finish_local = dt_util.now(local_tz)
+        if (
+            finish_local.date() != now_local.date()
+            or finish_local.hour != now_local.hour
+            or finish_local.minute // 15 != now_local.minute // 15
+        ):
+            prices_data, _ = rollover_prices_data(prices_data, finish_local)
+            if (finish_local.year, finish_local.month) != current_year_month:
+                current_month = None
+            now_local = finish_local
+            today_local = finish_local.date()
+
+        has_current_day = is_complete_day(
+            prices_data.current_day, today_local, local_tz
+        )
+        has_next_day = is_complete_day(
+            prices_data.next_day, today_local + timedelta(days=1), local_tz
+        )
+        if spot_fetch_failed and (
+            not has_current_day or is_day_ahead_window(now_local)
+        ):
             self.update_interval = DAY_AHEAD_RETRY_INTERVAL
         else:
             self.update_interval = compute_next_prices_update_interval(
                 now_local,
-                has_current_day=is_complete_day(prices_data.current_day, today_local),
-                has_next_day=is_complete_day(
-                    prices_data.next_day, today_local + timedelta(days=1)
-                ),
+                has_current_day=has_current_day,
+                has_next_day=has_next_day,
             )
 
         return replace(prices_data, current_month=current_month)
@@ -270,14 +311,13 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         self._cost_sync_unavailable: bool = False
         self._backfill_completed: set[str] = set()
         self._backfill_logged: set[str] = set()
+        self._pending_initial_import: dict[str, int] = {}
 
     async def _async_update_data(self) -> GreenelyStatisticsData:
         """Fetch new hourly usage and cost into Home Assistant LTS."""
         local_tz = dt_util.get_default_time_zone()
         now_local = dt_util.now(local_tz)
         try:
-            await self.hass.async_add_executor_job(self._api.ensure_auth)
-
             yesterday_local = now_local.date() - timedelta(days=1)
             current_hour_utc = now_local.astimezone(UTC).replace(
                 minute=0, second=0, microsecond=0
@@ -425,6 +465,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
             float(row["change"])
             for row in rows
             if isinstance(row.get("change"), (int, float))
+            and not isinstance(row.get("change"), bool)
         ]
         return round(sum(changes), 3) if changes else None
 
@@ -453,6 +494,14 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
             {"sum"},
         )
         last_start_ts, last_sum = extract_last_stat(last_stats, statistic_id)
+        if last_start_ts is not None:
+            self._pending_initial_import.pop(statistic_id, None)
+        elif statistic_id in self._pending_initial_import:
+            _LOGGER.debug(
+                "Skipping statistics sync for %s while initial backfill awaits recorder commit",
+                statistic_id,
+            )
+            return None, self._pending_initial_import[statistic_id]
 
         current_hour_utc = now_local.astimezone(UTC).replace(
             minute=0, second=0, microsecond=0
@@ -537,8 +586,6 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
             scale_divisor=scale_divisor,
             allow_negative=allow_negative,
         )
-        if last_start_ts is None:
-            self._backfill_completed.add(statistic_id)
 
         if can_reconcile:
             stats = build_reconciled_statistic_data(
@@ -549,6 +596,8 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
                 entries, last_start_ts, last_sum, max_start_utc=current_hour_utc
             )
         if not stats:
+            if last_start_ts is None:
+                self._backfill_completed.add(statistic_id)
             _LOGGER.debug("No new finalized hourly entries found for %s", statistic_id)
             return entries, last_start_ts
 
@@ -561,6 +610,8 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
             metadata.get("unit_of_measurement", ""),
         )
         written_latest_ts = int(stats[-1]["start"].timestamp())
+        if last_start_ts is None:
+            self._pending_initial_import[statistic_id] = written_latest_ts
         latest_stored_ts = (
             max(last_start_ts, written_latest_ts)
             if last_start_ts is not None

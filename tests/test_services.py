@@ -456,6 +456,37 @@ class TestServices(unittest.TestCase):
         self.assertEqual(len(res_explicit["prices"]), 1)
         self.assertEqual(res_explicit["prices"][0]["price"], 1.2)
 
+    def test_get_prices_schema_and_dst_synthesis_fold_handling(self) -> None:
+        # Schema accepts None/str for config_entry and str for resolution/day so handler
+        # raises translated ServiceValidationError instead of raw vol.Invalid
+        schema_fields = {
+            marker.schema: (marker.default, validator)
+            for marker, validator in services_mod.GET_PRICES_SCHEMA.items()
+        }
+        self.assertEqual(schema_fields["config_entry"], (None, ("any", (None, str))))
+        self.assertEqual(schema_fields["resolution"], ("hourly", str))
+        self.assertEqual(schema_fields["day"], ("all", str))
+
+        # _synthesize_slots disambiguates repeated 02:00 on autumn DST fall-back
+        dst_entries = [
+            {"date": "2026-10-25", "time": "01:00", "price": 1.1, "level": "normal"},
+            {"date": "2026-10-25", "time": "02:00", "price": 1.2, "level": "normal"},
+            {"date": "2026-10-25", "time": "02:00", "price": 1.3, "level": "expensive"},
+            {"date": "2026-10-25", "time": "03:00", "price": 1.4, "level": "expensive"},
+        ]
+        slots = services_mod._synthesize_slots(dst_entries, timedelta(hours=1), STOCKHOLM)
+        self.assertEqual(
+            [s.start.isoformat() for s in slots],
+            [
+                "2026-10-25T01:00:00+02:00",
+                "2026-10-25T02:00:00+02:00",
+                "2026-10-25T02:00:00+01:00",
+                "2026-10-25T03:00:00+01:00",
+            ],
+        )
+        self.assertEqual(slots[1].end.isoformat(), "2026-10-25T02:00:00+01:00")
+        self.assertEqual(slots[2].end.isoformat(), "2026-10-25T03:00:00+01:00")
+
 
 if __name__ == "__main__":
     unittest.main()

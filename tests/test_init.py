@@ -89,6 +89,7 @@ class TestInit(unittest.TestCase):
             self.assertIsInstance(coord, coord_mod.GreenelyStatisticsCoordinator)
             self.assertIsInstance(prices_coord, coord_mod.GreenelyPricesCoordinator)
             self.assertEqual(len(coord._listeners), 1)
+            self.assertEqual(len(prices_coord._listeners), 1)
             self.assertEqual(len(hass._time_change_listeners), 1)
             self.assertEqual(
                 hass._time_change_listeners[0][1],
@@ -116,6 +117,7 @@ class TestInit(unittest.TestCase):
             for cb in unload_callbacks:
                 cb()
             self.assertEqual(len(coord._listeners), 0)
+            self.assertEqual(len(prices_coord._listeners), 0)
             self.assertEqual(len(hass._time_change_listeners), 0)
 
     def test_setup_entry_raises_auth_failed_or_not_ready(self) -> None:
@@ -297,6 +299,73 @@ class TestInit(unittest.TestCase):
             prices_coordinator=None,
         )
         self.assertTrue(asyncio.run(init_mod.async_unload_entry(hass, entry)))
+
+    def test_setup_entry_shuts_down_coordinators_on_platform_setup_failure_and_supports_zero_id(
+        self,
+    ) -> None:
+        hass = HomeAssistant()
+        hass.config_entries = MagicMock()
+        hass.config_entries.async_forward_entry_setups = AsyncMock(
+            side_effect=RuntimeError("platform error")
+        )
+
+        class FakeEntry:
+            entry_id = "entry_platform_fail"
+            data = {"email": "a@b.se", "password": "pw", "facility_id": 0}
+            options = {"energy_statistics": True, "prices": True}
+            runtime_data = None
+
+            def __init__(self) -> None:
+                self.unload_callbacks: list = []
+
+            def async_on_unload(self, cb):
+                self.unload_callbacks.append(cb)
+
+            def add_update_listener(self, cb):
+                return lambda: None
+
+        entry = FakeEntry()
+        fake_api = MagicMock()
+        fake_api.get_hourly_usage.return_value = {}
+        fake_api.get_hourly_cost.return_value = {}
+        fake_api.get_spot_price.return_value = {"data": {}}
+        fake_api.get_monthly_cost.return_value = {}
+
+        stats_shutdown = AsyncMock()
+        prices_shutdown = AsyncMock()
+        with (
+            patch.object(init_mod, "GreenelyApi", return_value=fake_api),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "statistics_during_period", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics"),
+            patch.object(
+                coord_mod.GreenelyStatisticsCoordinator,
+                "async_shutdown",
+                stats_shutdown,
+            ),
+            patch.object(
+                coord_mod.GreenelyPricesCoordinator,
+                "async_shutdown",
+                prices_shutdown,
+            ),
+            self.assertRaises(RuntimeError),
+        ):
+            asyncio.run(init_mod.async_setup_entry(hass, entry))
+
+        # Facility ID 0 was honored (no get_facility_id fallback) and both coordinators shut down
+        fake_api.get_facility_id.assert_not_called()
+        fake_api.set_facility_id.assert_called_with("0")
+        stats_shutdown.assert_awaited_once()
+        prices_shutdown.assert_awaited_once()
+
+        # Platform setup failure with neither coordinator enabled re-raises cleanly
+        disabled_entry = FakeEntry()
+        disabled_entry.options = {"energy_statistics": False, "prices": False}
+        with (
+            patch.object(init_mod, "GreenelyApi", return_value=fake_api),
+            self.assertRaises(RuntimeError),
+        ):
+            asyncio.run(init_mod.async_setup_entry(hass, disabled_entry))
 
 
 if __name__ == "__main__":
