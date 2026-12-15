@@ -344,7 +344,7 @@ def has_hourly_gap(stored_sums: list[tuple[int, float]]) -> bool:
     """Return True if any consecutive stored rows are more than one hour apart."""
     return any(
         curr_ts - prev_ts > 3600
-        for (prev_ts, _), (curr_ts, _) in zip(stored_sums, stored_sums[1:])
+        for (prev_ts, _), (curr_ts, _) in zip(stored_sums, stored_sums[1:], strict=False)
     )
 
 

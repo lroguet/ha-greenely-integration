@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-from enum import Enum, IntEnum
+from enum import IntEnum, StrEnum
 from pathlib import Path
 import sys
 import types
@@ -99,7 +99,7 @@ def install_ha_stubs() -> None:
     # homeassistant.core
     core_mod = types.ModuleType("homeassistant.core")
 
-    class SupportsResponse(str, Enum):
+    class SupportsResponse(StrEnum):
         NONE = "none"
         OPTIONAL = "optional"
         ONLY = "only"
@@ -201,7 +201,7 @@ def install_ha_stubs() -> None:
     # homeassistant.config_entries
     ce_mod = types.ModuleType("homeassistant.config_entries")
 
-    class ConfigEntryState(str, Enum):
+    class ConfigEntryState(StrEnum):
         LOADED = "loaded"
         NOT_LOADED = "not_loaded"
 

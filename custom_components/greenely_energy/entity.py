@@ -13,8 +13,8 @@ from homeassistant.helpers.update_coordinator import (
 from .const import DOMAIN
 
 
-class GreenelyEntity[_CoordinatorT: DataUpdateCoordinator[Any]](
-    CoordinatorEntity[_CoordinatorT]
+class GreenelyEntity[CoordinatorT: DataUpdateCoordinator[Any]](
+    CoordinatorEntity[CoordinatorT]
 ):
     """Base entity for Greenely Energy sensors."""
 
@@ -22,7 +22,7 @@ class GreenelyEntity[_CoordinatorT: DataUpdateCoordinator[Any]](
 
     def __init__(
         self,
-        coordinator: _CoordinatorT,
+        coordinator: CoordinatorT,
         facility_id: str,
         key: str,
     ) -> None:
