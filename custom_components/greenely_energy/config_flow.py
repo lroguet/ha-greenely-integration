@@ -80,9 +80,9 @@ def format_facility_label(facility: dict[str, Any]) -> str:
     if address_parts:
         label = f"{', '.join(address_parts)} ({facility_id})"
     else:
-        label = f"Facility {facility_id}"
+        label = facility_id
     if facility.get("is_primary") is True:
-        label = f"{label} (Primary)"
+        label = f"{label} ★"
     return label
 
 
@@ -331,7 +331,7 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
                 "facility_id": (
                     str(configured_facility_id)
                     if configured_facility_id is not None
-                    else ""
+                    else "—"
                 ),
             },
         )

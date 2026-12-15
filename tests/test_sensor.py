@@ -50,6 +50,8 @@ class TestSensors(unittest.TestCase):
                 "name": "Greenely Energy",
                 "identifiers": {("greenely_energy", "123")},
                 "manufacturer": "Greenely",
+                "model": "Electricity Facility",
+                "configuration_url": "https://www.greenely.com",
                 "entry_type": "service",
             },
         )
@@ -76,6 +78,8 @@ class TestSensors(unittest.TestCase):
                 "name": "Greenely Energy",
                 "identifiers": {("greenely_energy", "123")},
                 "manufacturer": "Greenely",
+                "model": "Electricity Facility",
+                "configuration_url": "https://www.greenely.com",
                 "entry_type": "service",
             },
         )
@@ -87,9 +91,14 @@ class TestSensors(unittest.TestCase):
         self.assertIsNone(sensor._attr_icon)
         self.assertEqual(sensor.suggested_display_precision, 2)
         self.assertEqual(
-            sensor._unrecorded_attributes,
+            sensor_mod.GreenelyPricesSensor._unrecorded_attributes,
             frozenset({"current_day", "next_day", "previous_day"}),
         )
+        self.assertEqual(
+            sensor_mod.GreenelyPricesSensor._combined_unrecorded_attributes,
+            frozenset({"current_day", "next_day", "previous_day"}),
+        )
+        self.assertNotIn("_unrecorded_attributes", sensor.__dict__)
         self.assertEqual(sensor.state_class, "measurement")
         self.assertEqual(sensor.native_unit_of_measurement, "SEK/kWh")
         self.assertIsNone(sensor.native_value)
@@ -131,7 +140,6 @@ class TestSensors(unittest.TestCase):
         self.assertIsNone(sensor.state_class)
         self.assertIsNone(sensor.native_unit_of_measurement)
         self.assertIsNone(sensor._attr_icon)
-        self.assertEqual(sensor._unrecorded_attributes, frozenset())
         self.assertIsNone(sensor.native_value)
         self.assertEqual(sensor.extra_state_attributes, {})
 
@@ -173,7 +181,7 @@ class TestSensors(unittest.TestCase):
         self.assertEqual(sensor.native_unit_of_measurement, "EUR/kWh")
         self.assertEqual(sensor.suggested_display_precision, 2)
         self.assertEqual(
-            sensor._unrecorded_attributes,
+            sensor._combined_unrecorded_attributes,
             frozenset({"current_day", "next_day", "previous_day"}),
         )
         self.assertIsNone(sensor.native_value)
@@ -303,27 +311,60 @@ class TestSensors(unittest.TestCase):
             (None, None, 0),
         ):
             entry = types.SimpleNamespace(
+                title="Greenely Energy (Storgatan 1)",
                 runtime_data=types.SimpleNamespace(
                     facility_id="123",
                     statistics_coordinator=stats_coord,
                     prices_coordinator=prices_coord,
-                )
+                ),
             )
             added: list = []
             asyncio.run(
                 sensor_mod.async_setup_entry(hass, entry, lambda ents: added.extend(ents))
             )
             self.assertEqual(len(added), expected_count)
+            for entity in added:
+                self.assertEqual(
+                    entity._attr_device_info["name"],
+                    "Greenely Energy (Storgatan 1)",
+                )
 
-        # Fallback to DEFAULT_CURRENCY when hass.config.currency is unset
+        # Multi-facility setups produce distinct device names and identifiers
+        entry_cabin = types.SimpleNamespace(
+            title="Greenely Energy (Sommarstugan 4)",
+            runtime_data=types.SimpleNamespace(
+                facility_id="456",
+                statistics_coordinator=MagicMock(),
+                prices_coordinator=MagicMock(),
+            ),
+        )
+        added_cabin: list = []
+        asyncio.run(
+            sensor_mod.async_setup_entry(
+                hass, entry_cabin, lambda ents: added_cabin.extend(ents)
+            )
+        )
+        self.assertEqual(len(added_cabin), 5)
+        for entity in added_cabin:
+            self.assertEqual(
+                entity._attr_device_info["name"],
+                "Greenely Energy (Sommarstugan 4)",
+            )
+            self.assertEqual(
+                entity._attr_device_info["identifiers"],
+                {("greenely_energy", "456")},
+            )
+
+        # Fallback to DEFAULT_CURRENCY and default device name when unset/blank
         hass_no_currency = HomeAssistant()
         hass_no_currency.config = types.SimpleNamespace(currency=None)
         entry_no_currency = types.SimpleNamespace(
+            title="   ",
             runtime_data=types.SimpleNamespace(
                 facility_id="123",
                 statistics_coordinator=None,
                 prices_coordinator=MagicMock(),
-            )
+            ),
         )
         added_fallback: list = []
         asyncio.run(
@@ -334,6 +375,9 @@ class TestSensors(unittest.TestCase):
             )
         )
         self.assertEqual(added_fallback[0].native_unit_of_measurement, "SEK/kWh")
+        self.assertEqual(
+            added_fallback[0]._attr_device_info["name"], "Greenely Energy"
+        )
 
 
 if __name__ == "__main__":

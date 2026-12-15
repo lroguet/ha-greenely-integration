@@ -4,6 +4,9 @@ This guide provides ready-to-use Home Assistant template helpers, threshold-free
 
 For dashboard cards and daily summary template sensors, see [dashboards.md](dashboards.md).
 
+> [!TIP]
+> If your facility's sensor entity IDs include your street or facility name (check **Settings → Devices & Services → Greenely Energy**), replace `sensor.greenely_energy_*` in the snippets below with your exact entity IDs.
+
 ---
 
 ## 1. Optimal Appliance Start Helper *(Dishwasher Done by 06:00)*

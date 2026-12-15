@@ -66,7 +66,6 @@ class GreenelyPricesSensorEntityDescription(SensorEntityDescription):
     value_fn: Callable[[GreenelyPricesData], float | str | None]
     attrs_fn: Callable[[GreenelyPricesData], dict[str, Any]]
     uses_currency_unit: bool = False
-    unrecorded_attributes: frozenset[str] = frozenset()
 
 
 PRICES_SENSOR_DESCRIPTIONS: tuple[GreenelyPricesSensorEntityDescription, ...] = (
@@ -76,7 +75,6 @@ PRICES_SENSOR_DESCRIPTIONS: tuple[GreenelyPricesSensorEntityDescription, ...] = 
         state_class=SensorStateClass.MEASUREMENT,
         suggested_display_precision=2,
         uses_currency_unit=True,
-        unrecorded_attributes=PRICE_SCHEDULE_UNRECORDED_ATTRIBUTES,
         value_fn=lambda data: data.current_price,
         attrs_fn=lambda data: _build_price_schedule_attributes(
             data.current_day,
@@ -103,7 +101,6 @@ PRICES_SENSOR_DESCRIPTIONS: tuple[GreenelyPricesSensorEntityDescription, ...] = 
         suggested_display_precision=2,
         entity_registry_enabled_default=False,
         uses_currency_unit=True,
-        unrecorded_attributes=PRICE_SCHEDULE_UNRECORDED_ATTRIBUTES,
         value_fn=lambda data: data.quarter_hourly_current_price,
         attrs_fn=lambda data: _build_price_schedule_attributes(
             data.quarter_hourly_current_day,
@@ -135,6 +132,7 @@ async def async_setup_entry(
     """Set up sensors from a config entry."""
     runtime = config_entry.runtime_data
     facility_id = runtime.facility_id
+    device_name = getattr(config_entry, "title", None)
     currency = (
         getattr(getattr(hass, "config", None), "currency", None) or DEFAULT_CURRENCY
     )
@@ -146,6 +144,7 @@ async def async_setup_entry(
             GreenelyYesterdayUsageSensor(
                 runtime.statistics_coordinator,
                 facility_id,
+                device_name=device_name,
             )
         )
 
@@ -156,6 +155,7 @@ async def async_setup_entry(
                 facility_id,
                 description,
                 currency=currency,
+                device_name=device_name,
             )
             for description in PRICES_SENSOR_DESCRIPTIONS
         )
@@ -182,8 +182,12 @@ class GreenelyYesterdayUsageSensor(
         self,
         coordinator: GreenelyStatisticsCoordinator,
         facility_id: str,
+        *,
+        device_name: str | None = None,
     ) -> None:
-        super().__init__(coordinator, facility_id, "yesterday_usage")
+        super().__init__(
+            coordinator, facility_id, "yesterday_usage", device_name=device_name
+        )
 
     @property
     def native_value(self) -> float | None:
@@ -206,6 +210,7 @@ class GreenelyPricesSensor(
     """Sensor exposing Greenely hourly or quarter-hourly spot prices or price levels."""
 
     entity_description: GreenelyPricesSensorEntityDescription
+    _unrecorded_attributes = PRICE_SCHEDULE_UNRECORDED_ATTRIBUTES
 
     def __init__(
         self,
@@ -214,10 +219,12 @@ class GreenelyPricesSensor(
         description: GreenelyPricesSensorEntityDescription,
         *,
         currency: str = DEFAULT_CURRENCY,
+        device_name: str | None = None,
     ) -> None:
-        super().__init__(coordinator, facility_id, description.key)
+        super().__init__(
+            coordinator, facility_id, description.key, device_name=device_name
+        )
         self.entity_description = description
-        self._unrecorded_attributes = description.unrecorded_attributes
         if description.uses_currency_unit:
             self._attr_native_unit_of_measurement = f"{currency}/kWh"
 

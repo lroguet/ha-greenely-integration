@@ -120,6 +120,41 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
         self._spot_outage = _OutageState()
         self._monthly_cost_outage = _OutageState()
 
+    def diagnostics_summary(self) -> dict[str, Any]:
+        """Return a redacted-safe diagnostics snapshot of prices coordinator state."""
+        data = self.data
+        return {
+            "enabled": True,
+            "last_update_success": self.last_update_success,
+            "update_interval_seconds": (
+                self.update_interval.total_seconds()
+                if self.update_interval is not None
+                else None
+            ),
+            "spot_fetch_unavailable": self._spot_outage.is_unavailable,
+            "monthly_cost_unavailable": self._monthly_cost_outage.is_unavailable,
+            "last_spot_price_date": (
+                self._last_spot_price_date.isoformat()
+                if self._last_spot_price_date is not None
+                else None
+            ),
+            "current_price": data.current_price if data is not None else None,
+            "price_level": data.price_level if data is not None else None,
+            "current_month": data.current_month if data is not None else None,
+            "current_day_count": len(data.current_day) if data is not None else 0,
+            "next_day_count": len(data.next_day) if data is not None else 0,
+            "previous_day_count": len(data.previous_day) if data is not None else 0,
+            "quarter_hourly_current_day_count": (
+                len(data.quarter_hourly_current_day) if data is not None else 0
+            ),
+            "quarter_hourly_next_day_count": (
+                len(data.quarter_hourly_next_day) if data is not None else 0
+            ),
+            "quarter_hourly_previous_day_count": (
+                len(data.quarter_hourly_previous_day) if data is not None else 0
+            ),
+        }
+
     def _should_fetch_spot_prices(self, now_local: datetime) -> bool:
         """Return True if we should fetch fresh spot prices from the Greenely API."""
         today_local = now_local.date()
@@ -347,6 +382,30 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         self._backfill_completed: set[str] = set()
         self._backfill_logged: set[str] = set()
         self._pending_initial_import: dict[str, int] = {}
+
+    def diagnostics_summary(self) -> dict[str, Any]:
+        """Return a redacted-safe diagnostics snapshot of statistics coordinator state."""
+        data = self.data
+        return {
+            "enabled": True,
+            "last_update_success": self.last_update_success,
+            "update_interval_seconds": (
+                self.update_interval.total_seconds()
+                if self.update_interval is not None
+                else None
+            ),
+            "backfill_days": self._backfill_days,
+            "poll_jitter_seconds": self._poll_jitter_seconds,
+            "cost_sync_unavailable": self._cost_outage.is_unavailable,
+            "yesterday_date": (
+                data.yesterday_date.isoformat()
+                if data is not None and data.yesterday_date is not None
+                else None
+            ),
+            "yesterday_usage_kwh": (
+                data.yesterday_usage_kwh if data is not None else None
+            ),
+        }
 
     async def _async_update_data(self) -> GreenelyStatisticsData:
         """Fetch new hourly usage and cost into Home Assistant LTS."""

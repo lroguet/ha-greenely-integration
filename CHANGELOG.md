@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Changed
+- Named each facility's service device after its config entry title (for example, `Greenely Energy (Storgatan 1)`) and added `model` and `configuration_url` to `DeviceInfo` so multi-facility setups have distinct devices out of the box.
+- Exposed public `diagnostics_summary()` methods on both coordinators, included `current_month` and `quarter_hourly_previous_day_count`, and redacted `title`, `unique_id`, and `facility_id` across the entire diagnostics payload.
+- Made facility selection dropdown labels language-neutral (`★` for the primary facility) and used a clean `—` fallback placeholder when reauthenticating/reconfiguring legacy entries without a stored facility ID.
+- Expanded `README.md` with dedicated Home Assistant Quality Scale Gold documentation sections (Use cases, Supported regions & scope, Supported entities/statistics/actions, Examples with inline YAML, Data updates, Known limitations, Troubleshooting, Diagnostics, and Reconfiguration).
+
+### Fixed
+- Defined `_unrecorded_attributes` as a class attribute on `GreenelyPricesSensor` instead of an instance attribute in `__init__` so Home Assistant Core's `Entity.__init_subclass__` properly excludes `current_day`, `next_day`, and `previous_day` from recorder history.
+
 ## [1.3.4-beta.3] - 2026-12-15
 
 ### Added

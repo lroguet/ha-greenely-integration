@@ -98,9 +98,9 @@ In both flows, sign in with the Greenely account that owns the configured facili
 
 ### Sensors
 
-Each configured facility creates a **Greenely Energy** service device with up to 5 sensors depending on your enabled options:
+Each configured facility creates a distinct service device named after that facility (for example, **Greenely Energy (Storgatan 1)**) with up to 5 sensors depending on your enabled options:
 
-| Entity | Default | Unit / Device class | Option | Attributes |
+| Entity *(example ID)* | Default | Unit / Device class | Option | Attributes |
 | :--- | :---: | :--- | :--- | :--- |
 | `sensor.greenely_energy_yesterday_usage` | Enabled | `kWh` (`energy`) | Energy Dashboard statistics | `date` (ISO date of yesterday's total) |
 | `sensor.greenely_energy_prices` | Enabled | `<currency>/kWh` (`measurement`) | Spot prices | `current_day`*, `next_day`*, `previous_day`*, `current_month` |
@@ -110,7 +110,10 @@ Each configured facility creates a **Greenely Energy** service device with up to
 
 \* `current_day`, `next_day`, and `previous_day` contain schedule lists (`date`, `time`, `price`, `level`) and are excluded from recorder history (`_unrecorded_attributes`) to avoid database bloat.
 
-To enable the 15-minute quarter-hourly sensors, open the **Greenely Energy** device page under **Settings → Devices & Services → Greenely Energy** and enable `sensor.greenely_energy_quarter_hourly_prices` and/or `sensor.greenely_energy_quarter_hourly_price_level`.
+> [!NOTE]
+> New installations derive entity IDs from the facility device name (for example, `sensor.greenely_energy_storgatan_1_prices`). Check your exact entity IDs under **Settings → Devices & Services → Greenely Energy**.
+
+To enable the 15-minute quarter-hourly sensors, open your facility's device page under **Settings → Devices & Services → Greenely Energy** and enable the quarter-hourly prices and/or quarter-hourly price level sensors.
 
 #### Relative price levels
 
@@ -157,7 +160,26 @@ You can also visualize daily, weekly, or monthly bars on any regular dashboard u
 | `resolution` | No | `hourly` | `hourly` (60 min) or `quarter_hourly` (15 min). |
 | `day` | No | `all` | `previous_day`, `current_day`, `next_day`, or `all`. |
 
-### Examples
+## Examples
+
+Trigger an automation during cheap hours without hardcoded price thresholds (replace the entity ID with your facility's price level sensor if it includes your street/facility name):
+
+```yaml
+alias: "Run EV charger during cheap electricity hours"
+mode: single
+triggers:
+  - trigger: state
+    entity_id: sensor.greenely_energy_price_level
+    to:
+      - very_cheap
+      - cheap
+actions:
+  - action: switch.turn_on
+    target:
+      entity_id: switch.ev_charger
+```
+
+More ready-to-use examples:
 
 - **[documentation/automations.md](documentation/automations.md)** — optimal appliance start template helper (15-minute dishwasher scheduling before 06:00), threshold-free `price_level` EV charging automation, and `greenely_energy.get_prices` examples.
 - **[documentation/dashboards.md](documentation/dashboards.md)** — built-in Markdown price overview card and optional template sensors.
@@ -204,7 +226,7 @@ This integration uses **cloud polling** (`iot_class: cloud_polling`) against Gre
 
 ### Diagnostics
 
-To share state details when opening a GitHub issue, open **Settings → Devices & Services → Greenely Energy**, click the three-dot menu (`⋮`) next to your facility entry, and select **Download diagnostics**. Sensitive information (email, password, JWT/Authorization tokens, street/zip code, config entry title, and facility ID) is automatically redacted.
+To share state details when opening a GitHub issue, open **Settings → Devices & Services → Greenely Energy**, click the three-dot menu (`⋮`) next to your facility entry, and select **Download diagnostics**. Sensitive information (email, password, JWT/Authorization tokens, street/zip code, config entry title, unique ID, and facility ID) is automatically redacted.
 
 ### Debug logging
 

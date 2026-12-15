@@ -516,7 +516,16 @@ def install_ha_stubs() -> None:
         _attr_native_value = None
         _attr_device_info = None
         _attr_entity_registry_enabled_default = True
+        _entity_component_unrecorded_attributes = frozenset()
         _unrecorded_attributes = frozenset()
+        _combined_unrecorded_attributes = frozenset()
+
+        def __init_subclass__(cls, **kwargs):
+            super().__init_subclass__(**kwargs)
+            cls._combined_unrecorded_attributes = (
+                cls._entity_component_unrecorded_attributes
+                | cls._unrecorded_attributes
+            )
 
         @property
         def entity_registry_enabled_default(self):

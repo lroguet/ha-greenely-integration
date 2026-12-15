@@ -25,14 +25,19 @@ class GreenelyEntity[CoordinatorT: DataUpdateCoordinator[Any]](
         coordinator: CoordinatorT,
         facility_id: str,
         key: str,
+        *,
+        device_name: str | None = None,
     ) -> None:
         """Initialize shared Greenely device metadata and entity identifiers."""
         super().__init__(coordinator)
         self._facility_id = str(facility_id)
         self._attr_unique_id = f"{self._facility_id}_{key}"
+        cleaned_name = device_name.strip() if isinstance(device_name, str) else ""
         self._attr_device_info = DeviceInfo(
-            name="Greenely Energy",
+            name=cleaned_name or "Greenely Energy",
             identifiers={(DOMAIN, self._facility_id)},
             manufacturer="Greenely",
+            model="Electricity Facility",
+            configuration_url="https://www.greenely.com",
             entry_type=DeviceEntryType.SERVICE,
         )

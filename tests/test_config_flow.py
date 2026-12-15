@@ -109,7 +109,7 @@ class TestConfigFlow(unittest.TestCase):
                 },
                 {
                     "value": "200",
-                    "label": "Storgatan 1, 111 22, Stockholm (200) (Primary)",
+                    "label": "Storgatan 1, 111 22, Stockholm (200) ★",
                 },
             ],
         )
@@ -229,10 +229,10 @@ class TestConfigFlow(unittest.TestCase):
         self.assertEqual(created["data"]["facility_id"], "ext-1")
 
     def test_format_facility_label_and_entry_title_fallbacks(self) -> None:
-        self.assertEqual(cf_mod.format_facility_label({"id": 42}), "Facility 42")
+        self.assertEqual(cf_mod.format_facility_label({"id": 42}), "42")
         self.assertEqual(
             cf_mod.format_facility_label({"id": 42, "is_primary": True}),
-            "Facility 42 (Primary)",
+            "42 ★",
         )
         self.assertEqual(
             cf_mod.format_entry_title({"id": 42}),
@@ -306,7 +306,7 @@ class TestConfigFlow(unittest.TestCase):
         self.assertEqual(wrong_res["type"], "abort")
         self.assertEqual(wrong_res["reason"], "wrong_account")
 
-        # Entry without configured facility_id still succeeds cleanly
+        # Entry without configured facility_id uses clean fallback placeholder and succeeds
         no_fac_entry = types.SimpleNamespace(
             data={"email": "old@b.se", "password": "old"},
             options={},
@@ -314,6 +314,11 @@ class TestConfigFlow(unittest.TestCase):
         no_fac_flow = cf_mod.GreenelyConfigFlow()
         no_fac_flow.hass = HomeAssistant()
         no_fac_flow._reauth_entry = no_fac_entry
+        no_fac_form = asyncio.run(no_fac_flow.async_step_reauth_confirm())
+        self.assertEqual(
+            no_fac_form["description_placeholders"],
+            {"email": "old@b.se", "facility_id": "—"},
+        )
         with patch.object(cf_mod, "GreenelyApi", return_value=good_api):
             no_fac_res = asyncio.run(
                 no_fac_flow.async_step_reauth_confirm(
