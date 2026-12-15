@@ -230,6 +230,16 @@ class TestInit(unittest.TestCase):
                 config_entry_id="entry_clean",
                 unique_id="123_price_level",
             ),
+            "sensor.greenely_qh_prices": types.SimpleNamespace(
+                entity_id="sensor.greenely_qh_prices",
+                config_entry_id="entry_clean",
+                unique_id="123_quarter_hourly_prices",
+            ),
+            "sensor.greenely_qh_price_level": types.SimpleNamespace(
+                entity_id="sensor.greenely_qh_price_level",
+                config_entry_id="entry_clean",
+                unique_id="123_quarter_hourly_price_level",
+            ),
             "sensor.greenely_unrelated": types.SimpleNamespace(
                 entity_id="sensor.greenely_unrelated",
                 config_entry_id="entry_clean",
@@ -263,6 +273,8 @@ class TestInit(unittest.TestCase):
                 "sensor.greenely_yesterday",
                 "sensor.greenely_prices",
                 "sensor.greenely_price_level",
+                "sensor.greenely_qh_prices",
+                "sensor.greenely_qh_price_level",
             },
         )
         self.assertIn("sensor.other_entry_prices", registry.entities)

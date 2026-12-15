@@ -9,10 +9,13 @@ from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant
 
 from . import GreenelyConfigEntry
+from .const import GREENELY_FACILITY_ID
 
 TO_REDACT = {
     CONF_EMAIL,
     CONF_PASSWORD,
+    GREENELY_FACILITY_ID,
+    "title",
     "jwt",
     "Authorization",
     "street",
@@ -100,16 +103,16 @@ async def async_get_config_entry_diagnostics(
             ),
         }
 
-    return {
-        "entry": async_redact_data(
-            {
+    return async_redact_data(
+        {
+            "entry": {
                 "title": entry.title,
                 "data": dict(entry.data),
                 "options": dict(entry.options),
             },
-            TO_REDACT,
-        ),
-        "facility_id": runtime.facility_id,
-        "statistics_coordinator": statistics_summary,
-        "prices_coordinator": prices_summary,
-    }
+            "facility_id": runtime.facility_id,
+            "statistics_coordinator": statistics_summary,
+            "prices_coordinator": prices_summary,
+        },
+        TO_REDACT,
+    )

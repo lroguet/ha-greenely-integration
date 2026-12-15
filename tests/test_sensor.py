@@ -70,9 +70,19 @@ class TestSensors(unittest.TestCase):
             coord, "123", _desc_by_key("prices"), currency="SEK"
         )
         self.assertIsInstance(sensor, entity_mod.GreenelyEntity)
+        self.assertEqual(
+            sensor._attr_device_info,
+            {
+                "name": "Greenely Energy",
+                "identifiers": {("greenely_energy", "123")},
+                "manufacturer": "Greenely",
+                "entry_type": "service",
+            },
+        )
         self.assertTrue(sensor.has_entity_name)
         self.assertEqual(sensor.translation_key, "prices")
         self.assertEqual(sensor.unique_id, "123_prices")
+        self.assertIsNone(sensor.device_class)
         self.assertTrue(sensor.entity_registry_enabled_default)
         self.assertIsNone(sensor._attr_icon)
         self.assertEqual(sensor.suggested_display_precision, 2)
@@ -157,6 +167,8 @@ class TestSensors(unittest.TestCase):
         self.assertFalse(sensor.entity_registry_enabled_default)
         self.assertEqual(sensor.translation_key, "quarter_hourly_prices")
         self.assertEqual(sensor.unique_id, "123_quarter_hourly_prices")
+        self.assertIsNone(sensor.device_class)
+        self.assertIsNone(sensor._attr_icon)
         self.assertEqual(sensor.state_class, "measurement")
         self.assertEqual(sensor.native_unit_of_measurement, "EUR/kWh")
         self.assertEqual(sensor.suggested_display_precision, 2)
@@ -228,6 +240,7 @@ class TestSensors(unittest.TestCase):
         )
         self.assertIsNone(sensor.state_class)
         self.assertIsNone(sensor.native_unit_of_measurement)
+        self.assertIsNone(sensor._attr_icon)
         self.assertIsNone(sensor.native_value)
         self.assertEqual(sensor.extra_state_attributes, {})
 
@@ -301,6 +314,26 @@ class TestSensors(unittest.TestCase):
                 sensor_mod.async_setup_entry(hass, entry, lambda ents: added.extend(ents))
             )
             self.assertEqual(len(added), expected_count)
+
+        # Fallback to DEFAULT_CURRENCY when hass.config.currency is unset
+        hass_no_currency = HomeAssistant()
+        hass_no_currency.config = types.SimpleNamespace(currency=None)
+        entry_no_currency = types.SimpleNamespace(
+            runtime_data=types.SimpleNamespace(
+                facility_id="123",
+                statistics_coordinator=None,
+                prices_coordinator=MagicMock(),
+            )
+        )
+        added_fallback: list = []
+        asyncio.run(
+            sensor_mod.async_setup_entry(
+                hass_no_currency,
+                entry_no_currency,
+                lambda ents: added_fallback.extend(ents),
+            )
+        )
+        self.assertEqual(added_fallback[0].native_unit_of_measurement, "SEK/kWh")
 
 
 if __name__ == "__main__":

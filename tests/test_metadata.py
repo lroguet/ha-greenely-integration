@@ -113,14 +113,42 @@ class TestIntegrationMetadata(unittest.TestCase):
             set(en["entity"]["sensor"]["price_level"]["state"].keys()),
             {"very_cheap", "cheap", "normal", "expensive", "very_expensive"},
         )
+        self.assertEqual(
+            set(en["entity"]["sensor"]["price_level"]["state_attributes"].keys()),
+            {"price_ratio", "reference_average"},
+        )
         self.assertIn("prices", en["entity"]["sensor"])
+        self.assertEqual(
+            set(en["entity"]["sensor"]["prices"]["state_attributes"].keys()),
+            {"current_day", "current_month", "next_day", "previous_day"},
+        )
         self.assertIn("quarter_hourly_prices", en["entity"]["sensor"])
+        self.assertEqual(
+            set(
+                en["entity"]["sensor"]["quarter_hourly_prices"][
+                    "state_attributes"
+                ].keys()
+            ),
+            {"current_day", "current_month", "next_day", "previous_day"},
+        )
         self.assertIn("quarter_hourly_price_level", en["entity"]["sensor"])
         self.assertEqual(
             set(en["entity"]["sensor"]["quarter_hourly_price_level"]["state"].keys()),
             {"very_cheap", "cheap", "normal", "expensive", "very_expensive"},
         )
+        self.assertEqual(
+            set(
+                en["entity"]["sensor"]["quarter_hourly_price_level"][
+                    "state_attributes"
+                ].keys()
+            ),
+            {"price_ratio", "reference_average"},
+        )
         self.assertIn("yesterday_usage", en["entity"]["sensor"])
+        self.assertEqual(
+            set(en["entity"]["sensor"]["yesterday_usage"]["state_attributes"].keys()),
+            {"date"},
+        )
 
         self.assertIn("get_prices", en["services"])
         self.assertEqual(
@@ -168,9 +196,17 @@ class TestIntegrationMetadata(unittest.TestCase):
                 "quarter_hourly_price_level",
             },
         )
+        valid_price_levels = {
+            "very_cheap",
+            "cheap",
+            "normal",
+            "expensive",
+            "very_expensive",
+        }
         for key, spec in sensor_icons.items():
             self.assertTrue(spec["default"].startswith("mdi:"), msg=key)
             for state_key, state_icon in spec.get("state", {}).items():
+                self.assertIn(state_key, valid_price_levels, msg=f"{key}.{state_key}")
                 self.assertTrue(state_icon.startswith("mdi:"), msg=f"{key}.{state_key}")
                 # Hassfest requires state icons to differ from default
                 self.assertNotEqual(

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 from datetime import date, timedelta
 import importlib
+import json
 import types
 import unittest
 
@@ -79,11 +80,16 @@ class TestDiagnostics(unittest.TestCase):
 
         result = asyncio.run(diag_mod.async_get_config_entry_diagnostics(hass, entry))
 
-        # Credentials are redacted while non-sensitive config remains visible
+        # Credentials, entry title (may contain street address), and facility_id are redacted
+        self.assertEqual(result["entry"]["title"], REDACTED)
         self.assertEqual(result["entry"]["data"]["email"], REDACTED)
         self.assertEqual(result["entry"]["data"]["password"], REDACTED)
-        self.assertEqual(result["entry"]["data"]["facility_id"], 12345)
-        self.assertEqual(result["facility_id"], "12345")
+        self.assertEqual(result["entry"]["data"]["facility_id"], REDACTED)
+        self.assertEqual(result["facility_id"], REDACTED)
+
+        serialized = json.dumps(result)
+        for sensitive in ("secret@example.com", "super-secret-password", "Storgatan", "12345"):
+            self.assertNotIn(sensitive, serialized)
 
         self.assertEqual(
             result["statistics_coordinator"],

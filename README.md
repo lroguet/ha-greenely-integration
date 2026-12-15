@@ -2,40 +2,37 @@
 ![GitHub Release Date](https://img.shields.io/github/release-date/lroguet/ha-greenely-integration)
 ![Codecov](https://img.shields.io/codecov/c/github/lroguet/ha-greenely-integration)
 
-
 # Greenely Energy
 
-Custom component to import hourly electricity usage, cost, and spot prices from the Nordic electricity provider [Greenely](https://www.greenely.com/) (available in Sweden and Finland) into [Home Assistant](https://www.home-assistant.io/). Hourly kWh consumption and electricity cost work out of the box with Home Assistant's native [Energy Dashboard](https://www.home-assistant.io/docs/energy/)—no templates, helpers, or extra add-ons required.
+Custom integration to import hourly electricity usage, cost, and spot prices from the Nordic electricity provider [Greenely](https://www.greenely.com/) (Sweden and Finland) into [Home Assistant](https://www.home-assistant.io/). Hourly kWh consumption and electricity cost work out of the box with Home Assistant's native [Energy Dashboard](https://www.home-assistant.io/docs/energy/)—no templates, helpers, or extra add-ons required.
 
-## Features
-- **Native Energy Dashboard support (Long-Term Statistics)**  
-Imports finalized hourly kWh consumption and hourly electricity cost directly into Home Assistant's recorder as external statistics—no helpers or Spook required.
+## Use cases
 
+- **Native Energy Dashboard tracking**: Populate Home Assistant's Energy Dashboard with hourly electricity consumption and total cost, including historical backfill up to 10 years.
+- **Load shifting & smart automations**: Run EV chargers, dishwashers, washing machines, water heaters, or heat pumps during the cheapest hours or 15-minute windows using relative price level sensors, quarter-hourly prices, or `greenely_energy.get_prices`.
+- **Price visibility & alerts**: Display today's and tomorrow's electricity spot price curves and running monthly cost on dashboards, or send notifications for upcoming cheap/expensive periods.
+- **Multi-facility monitoring**: Monitor multiple Greenely electricity facilities (for example, a primary home and a summer cabin) under one Home Assistant instance.
 
-- **Yesterday's Usage sensor (`sensor.greenely_energy_yesterday_usage`)**  
-Lightweight `kWh` sensor computed from the hourly data (zero extra API calls).  
+## Supported regions & scope
 
-- **Spot Price sensors (`sensor.greenely_energy_prices` & opt-in `sensor.greenely_energy_quarter_hourly_prices`)**  
-Live hourly electricity price (in your Home Assistant currency, defaulting to `SEK/kWh`) with today, tomorrow, and yesterday schedules in attributes plus current month cost, alongside opt-in 15-minute quarter-hourly sensors.  
+**Greenely Energy** is a cloud service integration (`integration_type: service`) with no local hardware requirements:
 
-- **Relative Price Level sensors (`sensor.greenely_energy_price_level` & opt-in `sensor.greenely_energy_quarter_hourly_price_level`)**  
-Enum sensors classifying the current hour or quarter-hour (`very_cheap`, `cheap`, `normal`, `expensive`, `very_expensive`) relative to today's average so automations don't rely on hardcoded price thresholds.  
-
-- **`greenely_energy.get_prices` action**  
-Query cached hourly or 15-minute ISO-8601 spot prices on demand in automations, scripts, and templates.  
-
-- **UI setup & reauthentication**  
-Two-step credential and facility selection flow with automatic Home Assistant reauthentication prompts if your credentials expire.
+- **Supported markets**: **Sweden (`SE`)** and **Finland (`FI`)**.
+- **Supported accounts**: Any active Greenely account with one or more registered electricity facilities (each facility is added as its own config entry).
+- **Supported UI languages**: English (`en`), Swedish (`sv`), and Finnish (`fi`).
+- **Not supported**: Greenely live P1/HAN hardware meter dongles and in-app smart device controls (such as EV smart charging, batteries, solar inverters, or heat pump controls managed inside the Greenely mobile app).
 
 ## Installation
 
-Tested on **Home Assistant 2026.11.3+**.
+Requires **Home Assistant 2026.11.0+**.
 
 ### Prerequisites
+
 - An active **Greenely** account (the email and password used to sign in to the Greenely mobile app) with at least one registered electricity facility.
-- Home Assistant **2026.11.3+** with the `recorder` integration enabled (enabled by default).
+- Home Assistant **2026.11.0+** with the `recorder` integration enabled (enabled by default).
 
 ### Home Assistant Marketplace (recommended)
+
 1. Open **Settings → Marketplace** in Home Assistant.
 2. In the top-right corner, select **Add from link**.
 3. Under **GitHub link**, enter `https://github.com/lroguet/ha-greenely-integration` (or `lroguet/ha-greenely-integration`) and click **Add**. *(If you haven't linked a GitHub account to Marketplace yet, Home Assistant will prompt you to sign in via GitHub.)*
@@ -43,10 +40,12 @@ Tested on **Home Assistant 2026.11.3+**.
 5. Restart Home Assistant if prompted.
 
 ### Manual
+
 1. Copy `custom_components/greenely_energy` into your `<config dir>/custom_components/` directory.
 2. Restart Home Assistant.
 
 ## Configuration
+
 Go to **Settings → Devices & Services → Add Integration** and search for **Greenely Energy**:
 
 1. Enter your Greenely **Email** and **Password**.
@@ -72,31 +71,74 @@ Go to **Settings → Devices & Services → Add Integration** and search for **G
 | **Facility** | Yes | The electricity facility fetched from your Greenely account to import data for (your primary facility is pre-selected; repeat setup to add additional facilities). |
 
 ### Options
+
 Open **Settings → Devices & Services → Greenely Energy → Configure**:
 
-| Key | Type | Default | Description |
+| Option | Type | Default | Description |
 | :--- | :--- | :---: | :--- |
 | **Energy Dashboard statistics** | boolean | `true` | Imports hourly kWh consumption and cost into Home Assistant Long-Term Statistics and creates `sensor.greenely_energy_yesterday_usage`. |
 | **Statistics backfill days** | number (`1–3650`) | `365` | Days of hourly history to backfill on first setup (subsequent refreshes import new hours and reconcile the past 7 days). |
-| **Price sensor** | boolean | `true` | Creates hourly price and price level sensors (enabled) plus opt-in quarter-hourly sensors (disabled by default) and enables the `greenely_energy.get_prices` action. |
+| **Spot prices** | boolean | `true` | Creates hourly price and price level sensors (enabled) plus opt-in quarter-hourly sensors (disabled by default) and enables the `greenely_energy.get_prices` action. |
+
+Disabling **Energy Dashboard statistics** or **Spot prices** automatically removes the corresponding unused sensor entities from the entity registry when the entry reloads.
 
 <p>
 <img src="documentation/screenshots/greenely-options.png" alt="Greenely options dialog" width="480" /><br />
-<em>Integration options for Energy Dashboard statistics, backfill window, and the price sensor.</em>
+<em>Integration options for Energy Dashboard statistics, backfill window, and spot prices.</em>
 </p>
 
-### Reauthentication
-If your Greenely credentials expire or your password changes, Home Assistant displays an automatic **Reauthenticate** prompt on the **Greenely Energy** card under **Settings → Devices & Services**. Sign in again with the Greenely account that owns the configured facility—your existing entities, entity IDs, and imported Energy Dashboard statistics are preserved.
+### Reconfiguration & reauthentication
 
-## Energy Dashboard
-When **Energy Dashboard statistics** is enabled (default), hourly consumption and cost are automatically imported as external statistics:
+- **Reconfigure proactively**: To update your Greenely email or password before credentials expire, open **Settings → Devices & Services → Greenely Energy**, click the three-dot menu (`⋮`) next to the facility entry, and choose **Reconfigure**.
+- **Automatic reauthentication**: If your credentials expire or your password changes, Home Assistant displays an automatic **Reauthenticate** prompt on the **Greenely Energy** card.
+
+In both flows, sign in with the Greenely account that owns the configured facility—your existing entities, entity IDs, and imported Energy Dashboard statistics are preserved.
+
+## Supported entities, statistics & actions
+
+### Sensors
+
+Each configured facility creates a **Greenely Energy** service device with up to 5 sensors depending on your enabled options:
+
+| Entity | Default | Unit / Device class | Option | Attributes |
+| :--- | :---: | :--- | :--- | :--- |
+| `sensor.greenely_energy_yesterday_usage` | Enabled | `kWh` (`energy`) | Energy Dashboard statistics | `date` (ISO date of yesterday's total) |
+| `sensor.greenely_energy_prices` | Enabled | `<currency>/kWh` (`measurement`) | Spot prices | `current_day`*, `next_day`*, `previous_day`*, `current_month` |
+| `sensor.greenely_energy_price_level` | Enabled | `enum` (`very_cheap` … `very_expensive`) | Spot prices | `reference_average`, `price_ratio` |
+| `sensor.greenely_energy_quarter_hourly_prices` | Disabled | `<currency>/kWh` (`measurement`) | Spot prices | `current_day`*, `next_day`*, `previous_day`*, `current_month` |
+| `sensor.greenely_energy_quarter_hourly_price_level` | Disabled | `enum` (`very_cheap` … `very_expensive`) | Spot prices | `reference_average`, `price_ratio` |
+
+\* `current_day`, `next_day`, and `previous_day` contain schedule lists (`date`, `time`, `price`, `level`) and are excluded from recorder history (`_unrecorded_attributes`) to avoid database bloat.
+
+To enable the 15-minute quarter-hourly sensors, open the **Greenely Energy** device page under **Settings → Devices & Services → Greenely Energy** and enable `sensor.greenely_energy_quarter_hourly_prices` and/or `sensor.greenely_energy_quarter_hourly_price_level`.
+
+#### Relative price levels
+
+`sensor.greenely_energy_price_level` and `sensor.greenely_energy_quarter_hourly_price_level` classify the active slot against today's daily average (`reference_average`), exposing `price_ratio` (`current_price / reference_average`) for threshold-free automations:
+
+| State | Rule |
+| :--- | :--- |
+| `very_cheap` | `price <= 0` or `price_ratio <= 0.60` |
+| `cheap` | `0.60 < price_ratio <= 0.90` |
+| `normal` | `0.90 < price_ratio < 1.15` |
+| `expensive` | `1.15 <= price_ratio < 1.40` |
+| `very_expensive` | `price_ratio >= 1.40` (or `price > 0` when `reference_average <= 0`) |
+
+Each day's per-slot `level` in `current_day`, `next_day`, and `previous_day` is computed against that day's own average.
+
+### External Long-Term Statistics & Energy Dashboard
+
+When **Energy Dashboard statistics** is enabled, finalized hourly data is imported directly into Home Assistant's recorder as external Long-Term Statistics:
+
+- `greenely_energy:<facility_id>_electricity_consumption` — cumulative hourly consumption (`kWh`)
+- `greenely_energy:<facility_id>_electricity_cost` — cumulative hourly electricity cost (in your Home Assistant currency, defaulting to `SEK`; supports negative spot-price hours)
+
+To connect them to Home Assistant's Energy Dashboard:
 
 1. Open **Settings → Dashboards → Energy**.
 2. Under **Electricity grid → Grid consumption**, click **Add consumption**.
 3. Select **Greenely Energy `<facility_id>` Electricity Consumption** (`greenely_energy:<facility_id>_electricity_consumption`).
 4. Under **Track total costs**, choose **Use an entity tracking the total costs** and select **Greenely Energy `<facility_id>` Electricity Cost** (`greenely_energy:<facility_id>_electricity_cost`). *(Do not select `sensor.greenely_energy_prices` here—that entity reports the live hourly rate, not cumulative total cost.)*
-
-The integration fetches completed hours through today whenever Greenely publishes them (skipping the in-progress current hour and any unreported/null hours) and automatically reconciles the past 7 days to backfill delayed readings or revised values. If your grid operator only delivers meter readings to Greenely the following day, **Today** will stay blank until tomorrow's readings arrive, while **Yesterday**, **Week**, **Month**, and **Year** views populate automatically with hourly bars.
 
 <p>
 <img src="documentation/screenshots/greenely-energy-dashboard.png" alt="Home Assistant Energy Dashboard populated by Greenely Energy" width="420" /><br />
@@ -105,21 +147,78 @@ The integration fetches completed hours through today whenever Greenely publishe
 
 You can also visualize daily, weekly, or monthly bars on any regular dashboard using Home Assistant's built-in **Statistics Graph Card** with `greenely_energy:<facility_id>_electricity_consumption` and `stat_types: [change]`.
 
-## Spot prices
-`sensor.greenely_energy_prices` reports the **current hour's** electricity spot price as its state (so Home Assistant's default history graph only displays prices up to the current hour). The full hourly schedules are exposed in its attributes:
+### Action: `greenely_energy.get_prices`
 
-- `current_day`: all hourly prices for today (`date`, `time`, `price`, `level`)
-- `next_day`: tomorrow's hourly prices once published by Greenely (typically after ~13:00–14:00), including per-hour `level`
-- `previous_day`: yesterday's hourly prices, including per-hour `level`
-- `current_month`: accumulated cost so far this month
+`greenely_energy.get_prices` is a response-only action (`SupportsResponse.ONLY`) that returns cached ISO-8601 hourly or 15-minute price slots from the coordinator without making extra cloud API requests. It works even if all price sensors are disabled in the entity registry, as long as the **Spot prices** option is enabled.
 
-Alongside it, `sensor.greenely_energy_price_level` classifies the current hour into `very_cheap`, `cheap`, `normal`, `expensive`, or `very_expensive` against today's 24-hour average, exposing `reference_average` and `price_ratio` as attributes for threshold-free automations. Each day's hourly `level` in `current_day`, `next_day`, and `previous_day` is computed against that day's own 24-hour average.
+| Field | Required | Default | Description |
+| :--- | :---: | :--- | :--- |
+| `config_entry` | No* | Auto | Greenely Energy config entry ID to query (*required when multiple facilities have **Spot prices** enabled*). |
+| `resolution` | No | `hourly` | `hourly` (60 min) or `quarter_hourly` (15 min). |
+| `day` | No | `all` | `previous_day`, `current_day`, `next_day`, or `all`. |
 
-If your tariff or automations need 15-minute resolution, enable `sensor.greenely_energy_quarter_hourly_prices` and `sensor.greenely_energy_quarter_hourly_price_level` (disabled by default) on the device page under **Settings → Devices & Services → Greenely Energy**. Both hourly and 15-minute schedules can also be queried directly in automations and scripts with `greenely_energy.get_prices`.
+### Examples
 
-See [documentation/dashboards.md](documentation/dashboards.md) for built-in dashboard cards and template sensors, and [documentation/automations.md](documentation/automations.md) for appliance-scheduling helpers, automation examples, and `greenely_energy.get_prices` parameters.
+- **[documentation/automations.md](documentation/automations.md)** — optimal appliance start template helper (15-minute dishwasher scheduling before 06:00), threshold-free `price_level` EV charging automation, and `greenely_energy.get_prices` examples.
+- **[documentation/dashboards.md](documentation/dashboards.md)** — built-in Markdown price overview card and optional template sensors.
+
+## Data updates
+
+This integration uses **cloud polling** (`iot_class: cloud_polling`) against Greenely's API while minimizing unnecessary requests:
+
+- **Hourly statistics & yesterday's usage**:
+  - Polls clock-aligned at **`:15` past each UTC hour** plus a deterministic per-facility jitter (`0–119 s`) to avoid thundering-herd spikes.
+  - If consumption or cost is exactly one completed hour behind (the most recently ended hour is still finalizing), schedules a single fallback retry at **`:35` past the hour** (+ jitter).
+  - Backfills `Statistics backfill days` in 90-day chunks on first setup; subsequent syncs reconcile a **7-day rolling lookback** to backfill delayed grid-operator readings and update revised hours, skipping API calls entirely when already caught up with no gaps.
+- **Spot prices & price levels**:
+  - Advances sensor states **locally** (zero API calls) at **`:00:01`, `:15:01`, `:30:01`, and `:45:01`** local time, including automatic midnight schedule rotation.
+  - Fetches today's schedule once per day, then checks every **15 minutes** starting at **13:00 `Europe/Stockholm` (CET/CEST)** (Nord Pool's day-ahead publication window) until tomorrow's complete schedule (`23`/`24`/`25` DST-exact hours) is published.
+  - Refreshes **`current_month` cost hourly** and resets cleanly across month rollovers.
+  - If Greenely's API is temporarily unreachable while today's schedule is already cached, price sensors stay available using cached data and retry every 15 minutes (logging a single warning on outage and a single info message on recovery).
+- **Authentication**: Caches the Greenely JWT, proactively refreshes 60 seconds before expiry, and retries once automatically on HTTP `401`/`403`.
+
+## Known limitations
+
+- **Unofficial mobile app API**: Greenely does not offer a public API; this integration uses Greenely's mobile app endpoints, which may change without notice.
+- **No real-time power readings**: Only finalized hourly consumption/cost statistics and day-ahead spot prices are available. The in-progress current hour is intentionally excluded until finalized.
+- **Grid operator (DSO) reporting delay**: Energy consumption and cost only appear once your local grid operator reports meter data to Greenely (often the next day, or up to several days later). The 7-day rolling lookback reconciles late and revised hours automatically.
+- **Spot prices vs total electricity bill**: Spot price sensors expose Greenely's spot price payload and may not include grid transfer fees, fixed monthly charges, energy tax, or VAT depending on your tariff and market. Hourly cost statistics and `current_month` reflect what Greenely's cost endpoints return; some contracts may not include hourly cost history.
+- **Quarter-hourly availability**: 15-minute price sensors require Greenely to include `quarters_prices` for your bidding zone/market.
+- **Currency follows Home Assistant settings**: Price units (`<currency>/kWh`) and cost statistics use Home Assistant's configured currency (defaulting to `SEK` if unset) rather than a currency field from the Greenely API.
+- **Cloud-only & read-only**: Requires an internet connection and does not control devices linked inside the Greenely app.
+- **Backfill runs on first import only**: Changing **Statistics backfill days** after statistics already exist in the recorder does not retroactively import older history before the earliest stored statistic.
+
+## Troubleshooting
+
+- **Invalid credentials or `wrong_account` during reauth/reconfigure**: Use **Reauthenticate** (or **⋮ → Reconfigure**) and sign in with the Greenely account that owns the configured facility ID.
+- **"Today" is blank in the Energy Dashboard**: Your local grid operator likely reports meter readings to Greenely the following day, and the current in-progress hour is always skipped. **Yesterday**, **Week**, **Month**, and **Year** views populate automatically as readings arrive.
+- **`next_day` prices are empty**: Nord Pool typically publishes tomorrow's spot prices around **13:00–14:00 CET/CEST** (14:00–15:00 EET/EEST in Finland). The integration checks every 15 minutes starting at `13:00 Europe/Stockholm` until complete.
+- **Quarter-hourly sensors are missing or `Unknown`**: Enable them manually on the **Greenely Energy** device page (they are disabled by default). If they remain `Unknown`, Greenely did not return 15-minute `quarters_prices` for your facility.
+- **`greenely_energy.get_prices` raises an error**:
+  - `prices_disabled`: Enable **Spot prices** under **Configure**.
+  - `config_entry_ambiguous`: Pass `config_entry` explicitly when multiple configured facilities have **Spot prices** enabled.
+  - `prices_unavailable`: Wait for the initial prices refresh to complete (or check connectivity logs).
+- **Wrong currency displayed**: Check **Settings → System → General → Currency** in Home Assistant and reload the integration.
+- **Need to re-run historical backfill with a larger window**: Delete the existing `greenely_energy:<facility_id>_electricity_consumption` and `greenely_energy:<facility_id>_electricity_cost` series under **Developer Tools → Statistics**, update **Statistics backfill days** under **Configure**, and reload the integration.
+- **Electricity cost statistics missing while consumption works**: Some Greenely plans do not return hourly cost data; consumption sync continues normally and cost failures log a single warning until recovery.
+
+### Diagnostics
+
+To share state details when opening a GitHub issue, open **Settings → Devices & Services → Greenely Energy**, click the three-dot menu (`⋮`) next to your facility entry, and select **Download diagnostics**. Sensitive information (email, password, JWT/Authorization tokens, street/zip code, config entry title, and facility ID) is automatically redacted.
+
+### Debug logging
+
+You can enable debug logging directly from **Settings → Devices & Services → Greenely Energy → Enable debug logging**, or add this to `configuration.yaml`:
+
+```yaml
+logger:
+  default: warning
+  logs:
+    custom_components.greenely_energy: debug
+```
 
 ## Removal
+
 To remove **Greenely Energy** from Home Assistant:
 
 1. Open **Settings → Devices & Services**, select **Greenely Energy**, click the three-dot menu (`⋮`) next to the configured facility entry, and choose **Delete** (repeat if you added multiple facilities).
@@ -129,18 +228,6 @@ To remove **Greenely Energy** from Home Assistant:
 
 No account-side cleanup or token revocation is required in Greenely. Imported Long-Term Statistics (`greenely_energy:<facility_id>_electricity_consumption` and `greenely_energy:<facility_id>_electricity_cost`) remain in Home Assistant's recorder so your Energy Dashboard history is preserved; if you also want to erase them, remove them under **Developer Tools → Statistics**.
 
-## Debug logging
-Add this to `configuration.yaml` to enable debug logging:
-
-```yaml
-logger:
-  default: warning
-  logs:
-    custom_components.greenely_energy: debug
-```
-
 ## Credits
 
-**Greenely Energy** (this integration) started as a fork of [sensor.greenely](https://github.com/linsvensson/sensor.greenely) by [linsvensson](https://github.com/linsvensson).
-
-**Greenely Energy** stores data in its own domain within Home Assistant so you can install and run _both_ integrations at the same time if you want to. Because Greenely doesn't provide an open public API, this integration accesses your account data using the mobile app API (clock-aligned hourly polling for electricity usage/cost statistics with a single fallback retry when the latest completed hour is still finalizing, hourly polling for monthly cost, advancing hourly and quarter-hourly spot-price sensors locally at `:00`, `:15`, `:30`, and `:45` with 15-minute day-ahead checks after 13:00 until tomorrow's prices publish, and caching authentication tokens with automatic retry on expiry).
+**Greenely Energy** started as a fork of [sensor.greenely](https://github.com/linsvensson/sensor.greenely) by [linsvensson](https://github.com/linsvensson), and stores data in its own domain (`greenely_energy`) so you can run both integrations side by side if needed.
