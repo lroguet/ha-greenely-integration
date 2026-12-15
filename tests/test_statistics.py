@@ -1376,6 +1376,98 @@ class TestStatisticsCoordinator(unittest.TestCase):
             asyncio.run(coord.async_refresh())
         self.assertEqual(coord.update_interval, timedelta(hours=1, seconds=jitter))
 
+    def test_empty_backfill_falls_back_to_recent_window_and_avoids_log_spam(
+        self,
+    ) -> None:
+        hass = HomeAssistant()
+        api = MagicMock()
+        cost_ranges: list[tuple[date, date]] = []
+
+        def fake_get_cost(start: date, end: date):
+            cost_ranges.append((start, end))
+            return {}
+
+        api.get_hourly_usage.return_value = {}
+        api.get_hourly_cost.side_effect = fake_get_cost
+
+        coord = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass, api=api, facility_id="42", backfill_days=365
+        )
+        now_1 = datetime(2026, 12, 9, 16, 15, 0, tzinfo=STOCKHOLM)
+
+        # Poll 1: empty cost history runs full 365-day chunked backfill (5 chunks) once and logs INFO
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=now_1),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics"),
+            self.assertLogs(
+                "custom_components.greenely_energy.coordinator", level="INFO"
+            ) as cm_info,
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertEqual(len(cost_ranges), 5)
+        self.assertEqual(cost_ranges[0][0], date(2025, 12, 9))
+        self.assertTrue(any("Backfilling 365 days" in msg for msg in cm_info.output))
+
+        # Poll 2 (still no LTS rows): only fetches recent 7-day lookback (1 request) with no INFO log
+        cost_ranges.clear()
+        now_2 = datetime(2026, 12, 9, 17, 15, 0, tzinfo=STOCKHOLM)
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=now_2),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics"),
+            self.assertNoLogs(
+                "custom_components.greenely_energy.coordinator", level="INFO"
+            ),
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertEqual(cost_ranges, [(date(2026, 12, 2), date(2026, 12, 10))])
+
+        # Transient failure on first cost backfill does NOT skip full backfill on recovery,
+        # and does not repeat the INFO backfill log on retry
+        retry_api = MagicMock()
+        retry_api.get_hourly_usage.return_value = {}
+        retry_cost_ranges: list[tuple[date, date]] = []
+        fail_first_cost_call = True
+
+        def failing_then_ok_cost(start: date, end: date):
+            nonlocal fail_first_cost_call
+            retry_cost_ranges.append((start, end))
+            if fail_first_cost_call:
+                fail_first_cost_call = False
+                return None
+            return {}
+
+        retry_api.get_hourly_cost.side_effect = failing_then_ok_cost
+        retry_coord = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass, api=retry_api, facility_id="43", backfill_days=365
+        )
+
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=now_1),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics"),
+        ):
+            asyncio.run(retry_coord.async_refresh())
+        self.assertEqual(len(retry_cost_ranges), 1)
+
+        retry_cost_ranges.clear()
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=now_2),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics"),
+            self.assertLogs(
+                "custom_components.greenely_energy.coordinator", level="INFO"
+            ) as cm_recover,
+        ):
+            asyncio.run(retry_coord.async_refresh())
+        # Full 5-chunk backfill ran upon recovery, without repeating Backfilling INFO log
+        self.assertEqual(len(retry_cost_ranges), 5)
+        self.assertFalse(
+            any("Backfilling 365 days" in msg for msg in cm_recover.output)
+        )
+        self.assertTrue(any("recovered" in msg for msg in cm_recover.output))
+
 
 if __name__ == "__main__":
     unittest.main()

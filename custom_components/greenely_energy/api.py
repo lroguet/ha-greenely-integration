@@ -49,6 +49,25 @@ def _jwt_is_expiring(
     return current_ts >= float(exp) - margin_seconds
 
 
+def _parse_json_object(
+    response: httpx.Response, context: str
+) -> dict[str, Any] | None:
+    """Decode a JSON object from an HTTP response, returning None if malformed."""
+    try:
+        payload = response.json()
+    except ValueError as err:
+        _LOGGER.debug("Invalid JSON in Greenely %s response: %s", context, err)
+        return None
+    if not isinstance(payload, dict):
+        _LOGGER.debug(
+            "Unexpected non-object JSON in Greenely %s response: %s",
+            context,
+            type(payload).__name__,
+        )
+        return None
+    return payload
+
+
 class GreenelyApiError(Exception):
     """Base exception for Greenely API errors."""
 
@@ -127,7 +146,11 @@ class GreenelyApi:
         )
         response = self._get(url)
         if response is not None and response.status_code == httpx.codes.ok:
-            return response.json().get("data", {})
+            payload = _parse_json_object(response, "monthly cost")
+            if payload is None:
+                return None
+            data = payload.get("data", {})
+            return data if isinstance(data, dict) else None
         if response is not None:
             _LOGGER.debug("Failed to get monthly cost data, %s", response.text)
         return None
@@ -147,7 +170,7 @@ class GreenelyApi:
         )
         response = self._get(url)
         if response is not None and response.status_code == httpx.codes.ok:
-            return response.json()
+            return _parse_json_object(response, "spot price")
         if response is not None:
             _LOGGER.debug("Failed to get spot price data, %s", response.text)
         return None
@@ -164,7 +187,11 @@ class GreenelyApi:
         )
         response = self._get(url)
         if response is not None and response.status_code == httpx.codes.ok:
-            return response.json().get("data", {})
+            payload = _parse_json_object(response, "hourly usage")
+            if payload is None:
+                return None
+            data = payload.get("data", {})
+            return data if isinstance(data, dict) else None
         if response is not None:
             _LOGGER.debug("Failed to fetch hourly usage data, %s", response.text)
         return None
@@ -183,7 +210,11 @@ class GreenelyApi:
         for url in (f"{base_url}&operation=sum", base_url):
             response = self._get(url)
             if response is not None and response.status_code == httpx.codes.ok:
-                return response.json().get("data", {})
+                payload = _parse_json_object(response, "hourly cost")
+                if payload is not None:
+                    data = payload.get("data", {})
+                    if isinstance(data, dict):
+                        return data
             last_response = response
 
         if last_response is not None:
@@ -194,16 +225,27 @@ class GreenelyApi:
         """Fetch the primary (or first) facility ID for this account."""
         result = self._get(self._url_facilities_base)
         if result is not None and result.status_code == httpx.codes.ok:
-            data = result.json().get("data", [])
-            if not data:
+            payload = _parse_json_object(result, "facility id")
+            if payload is None:
+                return None
+            data = payload.get("data", [])
+            if not isinstance(data, list):
+                _LOGGER.debug("Unexpected facilities payload in Greenely response")
+                return None
+            valid_facilities = [
+                f for f in data if isinstance(f, dict) and f.get("id") is not None
+            ]
+            if not valid_facilities:
                 _LOGGER.debug("No facilities returned by Greenely API")
                 return None
-            facility = next((f for f in data if f.get("is_primary") is True), None)
+            facility = next(
+                (f for f in valid_facilities if f.get("is_primary") is True), None
+            )
             if facility is None:
                 _LOGGER.debug(
                     "Found no primary facility, using the first one in the list!"
                 )
-                facility = data[0]
+                facility = valid_facilities[0]
             self._facility_id = str(facility["id"])
             _LOGGER.debug("Fetched facility id %s", self._facility_id)
             return self._facility_id
@@ -215,7 +257,11 @@ class GreenelyApi:
         """Fetch all facilities linked to this account, or None on HTTP failure."""
         result = self._get(self._url_facilities_base)
         if result is not None and result.status_code == httpx.codes.ok:
-            return result.json().get("data", [])
+            payload = _parse_json_object(result, "facility ids")
+            if payload is None:
+                return None
+            data = payload.get("data", [])
+            return data if isinstance(data, list) else None
         if result is not None:
             _LOGGER.debug("Failed to fetch facility ids %s", result)
         return None
@@ -267,8 +313,13 @@ class GreenelyApi:
             ) from err
 
         if login_result.status_code == httpx.codes.ok:
-            json_result = login_result.json()
-            self._jwt = "JWT " + json_result["jwt"]
+            json_result = _parse_json_object(login_result, "login")
+            token = json_result.get("jwt") if json_result is not None else None
+            if not isinstance(token, str) or not token.strip():
+                raise GreenelyConnectionError(
+                    "Greenely login response did not include a valid JWT"
+                )
+            self._jwt = "JWT " + token
             self._headers["Authorization"] = self._jwt
             _LOGGER.debug("Successfully logged in and updated jwt")
             return

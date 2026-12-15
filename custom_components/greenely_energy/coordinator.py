@@ -187,9 +187,12 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
                 prices_data, _ = rollover_prices_data(self.data, now_local)
 
             if self._should_fetch_monthly_cost(now_utc):
-                monthly_data = await self.hass.async_add_executor_job(
-                    self._api.get_monthly_cost, today_local
-                )
+                try:
+                    monthly_data = await self.hass.async_add_executor_job(
+                        self._api.get_monthly_cost, today_local
+                    )
+                except GreenelyConnectionError:
+                    monthly_data = None
                 if monthly_data is not None:
                     if self._monthly_cost_unavailable:
                         _LOGGER.info("Fetching Greenely monthly cost data recovered")
@@ -257,6 +260,8 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         self._backfill_days = max(1, int(backfill_days))
         self._poll_jitter_seconds = compute_poll_jitter_seconds(self._facility_id)
         self._cost_sync_unavailable: bool = False
+        self._backfill_completed: set[str] = set()
+        self._backfill_logged: set[str] = set()
 
     async def _async_update_data(self) -> GreenelyStatisticsData:
         """Fetch new hourly usage and cost into Home Assistant LTS."""
@@ -454,14 +459,20 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         can_reconcile = False
 
         if last_start_ts is None:
-            start_date = local_today - timedelta(days=self._backfill_days)
-            _LOGGER.info(
-                "Backfilling %s days of Greenely statistics for %s (%s -> %s)",
-                self._backfill_days,
-                statistic_id,
-                start_date,
-                end_date,
-            )
+            if statistic_id in self._backfill_completed:
+                lookback_days = min(self._backfill_days, RECONCILE_LOOKBACK_DAYS)
+                start_date = local_today - timedelta(days=lookback_days)
+            else:
+                start_date = local_today - timedelta(days=self._backfill_days)
+                if statistic_id not in self._backfill_logged:
+                    _LOGGER.info(
+                        "Backfilling %s days of Greenely statistics for %s (%s -> %s)",
+                        self._backfill_days,
+                        statistic_id,
+                        start_date,
+                        end_date,
+                    )
+                    self._backfill_logged.add(statistic_id)
         else:
             last_local_date = datetime.fromtimestamp(last_start_ts, tz=local_tz).date()
             reconcile_local_date = (
@@ -518,6 +529,8 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
             scale_divisor=scale_divisor,
             allow_negative=allow_negative,
         )
+        if last_start_ts is None:
+            self._backfill_completed.add(statistic_id)
 
         if can_reconcile:
             stats = build_reconciled_statistic_data(

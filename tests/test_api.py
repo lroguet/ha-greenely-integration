@@ -380,6 +380,73 @@ class TestGreenelyApi(unittest.TestCase):
                 client.get_hourly_cost(date(2026, 11, 28), date(2026, 11, 29))
             )
 
+    def test_api_handles_malformed_json_and_unexpected_payload_shapes(self) -> None:
+        client = api_mod.GreenelyApi("user@example.com", "secret")
+        client.set_facility_id("555")
+        client._jwt = f"JWT {_make_jwt(int(time.time()) + 3600)}"
+        client._headers["Authorization"] = client._jwt
+
+        bad_json = MagicMock(status_code=200, text="<html>502</html>")
+        bad_json.json.side_effect = json.JSONDecodeError("Expecting value", "", 0)
+
+        non_dict_json = MagicMock(status_code=200)
+        non_dict_json.json.return_value = ["unexpected-list"]
+
+        wrong_data_type = MagicMock(status_code=200)
+        wrong_data_type.json.return_value = {"data": "not-a-dict-or-list"}
+
+        # Login with invalid JSON, non-dict JSON, missing/empty/non-str jwt -> GreenelyConnectionError
+        for bad_login_payload in (
+            bad_json,
+            non_dict_json,
+            MagicMock(status_code=200, **{"json.return_value": {}}),
+            MagicMock(status_code=200, **{"json.return_value": {"jwt": None}}),
+            MagicMock(status_code=200, **{"json.return_value": {"jwt": "   "}}),
+        ):
+            with (
+                patch.object(api_mod.httpx, "post", return_value=bad_login_payload),
+                self.assertNoLogs(
+                    "custom_components.greenely_energy.api", level="WARNING"
+                ),
+                self.assertRaises(api_mod.GreenelyConnectionError),
+            ):
+                client._login_unlocked()
+
+        # Data endpoints return None gracefully (and log at DEBUG only) on malformed payloads
+        for bad_resp in (bad_json, non_dict_json, wrong_data_type):
+            with (
+                patch.object(client, "_get", return_value=bad_resp),
+                self.assertNoLogs(
+                    "custom_components.greenely_energy.api", level="WARNING"
+                ),
+            ):
+                self.assertIsNone(client.get_monthly_cost(date(2026, 11, 29)))
+                self.assertIsNone(
+                    client.get_hourly_usage(date(2026, 11, 28), date(2026, 11, 29))
+                )
+                self.assertIsNone(
+                    client.get_hourly_cost(date(2026, 11, 28), date(2026, 11, 29))
+                )
+                self.assertIsNone(client.get_facility_id())
+                self.assertIsNone(client.get_facility_ids())
+
+        for bad_spot_resp in (bad_json, non_dict_json):
+            with patch.object(client, "_get", return_value=bad_spot_resp):
+                self.assertIsNone(client.get_spot_price(date(2026, 11, 29)))
+
+        # get_facility_id filters non-dict items and items missing "id"
+        malformed_facilities = MagicMock(status_code=200)
+        malformed_facilities.json.return_value = {
+            "data": ["bad", {"is_primary": True}, {"id": 888, "is_primary": False}]
+        }
+        with patch.object(client, "_get", return_value=malformed_facilities):
+            self.assertEqual(client.get_facility_id(), "888")
+
+        no_valid_facilities = MagicMock(status_code=200)
+        no_valid_facilities.json.return_value = {"data": ["bad", {"street": "No ID"}]}
+        with patch.object(client, "_get", return_value=no_valid_facilities):
+            self.assertIsNone(client.get_facility_id())
+
 
 if __name__ == "__main__":
     unittest.main()

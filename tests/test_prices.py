@@ -1072,6 +1072,59 @@ class TestPricesCoordinator(unittest.TestCase):
             asyncio.run(fresh_coord.async_refresh())
         self.assertEqual(fresh_coord.update_interval, timedelta(minutes=15))
 
+    def test_prices_coordinator_retains_month_on_monthly_cost_connection_error(
+        self,
+    ) -> None:
+        hass = HomeAssistant()
+        api = MagicMock()
+        api.get_spot_price.return_value = {
+            "data": _make_day_spot_payload(
+                date(2026, 11, 29), base_price=100000, overrides={10: 125000, 11: 150000}
+            )
+        }
+        api.get_monthly_cost.return_value = {"0": {"cost": 17500000}}
+        coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
+
+        with patch.object(
+            coord_mod.dt_util,
+            "now",
+            return_value=datetime(2026, 11, 29, 10, 15, tzinfo=STOCKHOLM),
+        ):
+            data1 = asyncio.run(coord.async_refresh())
+        self.assertEqual(data1.current_price, 1.25)
+        self.assertEqual(data1.current_month, 175)
+
+        # Next hour: get_monthly_cost raises GreenelyConnectionError -> keeps previous month
+        # and still updates spot price without failing the whole coordinator
+        api.get_monthly_cost.side_effect = api_mod.GreenelyConnectionError("503")
+        with (
+            patch.object(
+                coord_mod.dt_util,
+                "now",
+                return_value=datetime(2026, 11, 29, 11, 20, tzinfo=STOCKHOLM),
+            ),
+            self.assertLogs(
+                "custom_components.greenely_energy.coordinator", level="WARNING"
+            ) as cm_warn,
+        ):
+            data2 = asyncio.run(coord.async_refresh())
+        self.assertTrue(coord.last_update_success)
+        self.assertEqual(data2.current_price, 1.5)
+        self.assertEqual(data2.current_month, 175)
+        self.assertEqual(len(cm_warn.output), 1)
+
+        # Auth error from get_monthly_cost still surfaces ConfigEntryAuthFailed
+        api.get_monthly_cost.side_effect = api_mod.GreenelyAuthError("invalid creds")
+        with (
+            patch.object(
+                coord_mod.dt_util,
+                "now",
+                return_value=datetime(2026, 11, 29, 12, 25, tzinfo=STOCKHOLM),
+            ),
+            self.assertRaises(ConfigEntryAuthFailed),
+        ):
+            asyncio.run(coord._async_update_data())
+
 
 if __name__ == "__main__":
     unittest.main()
