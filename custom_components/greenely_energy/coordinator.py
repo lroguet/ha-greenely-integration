@@ -2,11 +2,11 @@
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 import logging
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.recorder import get_instance
 from homeassistant.components.recorder.models import StatisticMetaData
@@ -22,7 +22,7 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .api import GreenelyApi, GreenelyAuthError, GreenelyConnectionError
-from .const import DEFAULT_STATISTICS_BACKFILL_DAYS, DOMAIN
+from .const import DEFAULT_CURRENCY, DEFAULT_STATISTICS_BACKFILL_DAYS, DOMAIN
 from .prices import (
     DAY_AHEAD_RETRY_INTERVAL,
     MONTHLY_COST_REFRESH_INTERVAL,
@@ -41,7 +41,6 @@ from .statistics import (
     CONSUMPTION_STATISTIC_SUFFIX,
     COST_SCALE_DIVISOR,
     COST_STATISTIC_SUFFIX,
-    DEFAULT_CURRENCY,
     ENERGY_SCALE_DIVISOR,
     MAX_FETCH_CHUNK_DAYS,
     RECONCILE_LOOKBACK_DAYS,
@@ -62,7 +61,38 @@ from .statistics import (
     sum_entries_for_local_date,
 )
 
+if TYPE_CHECKING:
+    from . import GreenelyConfigEntry
+
 _LOGGER = logging.getLogger(__name__)
+
+
+class _OutageState:
+    """Log-once outage / recovery state tracker for degraded partial fetches."""
+
+    def __init__(self) -> None:
+        self._unavailable = False
+
+    @property
+    def is_unavailable(self) -> bool:
+        """Return True if the tracked endpoint is currently degraded."""
+        return self._unavailable
+
+    def mark_unavailable(self, message: str, *args: Any) -> None:
+        """Log a warning once when transitioning into an unavailable state."""
+        if not self._unavailable:
+            _LOGGER.warning(message, *args)
+            self._unavailable = True
+
+    def mark_recovered(self, message: str, *args: Any) -> None:
+        """Log info once when transitioning back from unavailable to healthy."""
+        if self._unavailable:
+            _LOGGER.info(message, *args)
+            self._unavailable = False
+
+    def reset(self) -> None:
+        """Clear outage state without logging."""
+        self._unavailable = False
 
 
 class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
@@ -73,7 +103,7 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
         hass: HomeAssistant,
         api: GreenelyApi,
         facility_id: str,
-        config_entry: Any = None,
+        config_entry: GreenelyConfigEntry | None = None,
     ) -> None:
         super().__init__(
             hass,
@@ -87,8 +117,8 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
         self._last_spot_price_date: date | None = None
         self._last_monthly_cost_fetch: datetime | None = None
         self._last_monthly_cost_month: tuple[int, int] | None = None
-        self._spot_fetch_unavailable: bool = False
-        self._monthly_cost_unavailable: bool = False
+        self._spot_outage = _OutageState()
+        self._monthly_cost_outage = _OutageState()
 
     def _should_fetch_spot_prices(self, now_local: datetime) -> bool:
         """Return True if we should fetch fresh spot prices from the Greenely API."""
@@ -148,108 +178,113 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
         ):
             self.hass.async_create_task(self.async_request_refresh())
 
+    async def _async_fetch_spot_prices(
+        self, now_local: datetime, today_local: date, local_tz: tzinfo
+    ) -> tuple[GreenelyPricesData, bool]:
+        """Fetch spot prices or roll over cached data on transient failures."""
+        if not self._should_fetch_spot_prices(now_local):
+            assert self.data is not None
+            prices_data, _ = rollover_prices_data(self.data, now_local)
+            return prices_data, False
+
+        rolled_fallback: GreenelyPricesData | None = None
+        if self.data is not None:
+            candidate, needs_refresh = rollover_prices_data(self.data, now_local)
+            if not needs_refresh and candidate.current_day:
+                rolled_fallback = candidate
+
+        spot_err: GreenelyConnectionError | None = None
+        try:
+            spot_price_data = await self._api.async_get_spot_price(today_local)
+        except GreenelyConnectionError as err:
+            spot_price_data = None
+            spot_err = err
+
+        parsed_spot: GreenelyPricesData | None = None
+        if spot_price_data is not None and isinstance(
+            spot_price_data.get("data"), dict
+        ):
+            candidate_parsed = parse_spot_prices_data(spot_price_data, now_local)
+            if candidate_parsed.current_day or rolled_fallback is None:
+                parsed_spot = candidate_parsed
+
+        if parsed_spot is None:
+            if rolled_fallback is not None:
+                self._spot_outage.mark_unavailable(
+                    "Failed to fetch Greenely spot price data; retaining cached schedule for today"
+                )
+                return rolled_fallback, True
+            self._spot_outage.reset()
+            if spot_err is not None:
+                raise spot_err
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="spot_prices_fetch_failed",
+            )
+
+        self._spot_outage.mark_recovered("Fetching Greenely spot price data recovered")
+        if is_complete_day(parsed_spot.current_day, today_local, local_tz):
+            self._last_spot_price_date = today_local
+        return parsed_spot, False
+
+    async def _async_fetch_monthly_cost(
+        self, now_local: datetime, today_local: date, now_utc: datetime
+    ) -> int | None:
+        """Fetch current month's running cost or retain the previous month value."""
+        current_year_month = (now_local.year, now_local.month)
+        if not self._should_fetch_monthly_cost(now_local, now_utc):
+            return self.data.current_month if self.data is not None else None
+
+        try:
+            monthly_data = await self._api.async_get_monthly_cost(today_local)
+        except GreenelyConnectionError:
+            monthly_data = None
+
+        if monthly_data is not None:
+            self._monthly_cost_outage.mark_recovered(
+                "Fetching Greenely monthly cost data recovered"
+            )
+            self._last_monthly_cost_fetch = now_utc
+            self._last_monthly_cost_month = current_year_month
+            return calculate_monthly_cost(monthly_data)
+
+        self._monthly_cost_outage.mark_unavailable(
+            "Failed to fetch Greenely monthly cost; retaining previous value"
+        )
+        if (
+            self.data is not None
+            and self._last_monthly_cost_month == current_year_month
+        ):
+            return self.data.current_month
+        return None
+
     async def _async_update_data(self) -> GreenelyPricesData:
         """Fetch latest spot price schedules and monthly cost from Greenely."""
         local_tz = dt_util.get_default_time_zone()
         now_local = dt_util.now(local_tz)
         today_local = now_local.date()
         now_utc = now_local.astimezone(UTC)
-        spot_fetch_failed = False
+        current_year_month = (now_local.year, now_local.month)
 
         try:
-            if self._should_fetch_spot_prices(now_local):
-                rolled_fallback: GreenelyPricesData | None = None
-                if self.data is not None:
-                    candidate, needs_refresh = rollover_prices_data(
-                        self.data, now_local
-                    )
-                    if not needs_refresh and candidate.current_day:
-                        rolled_fallback = candidate
-
-                spot_err: GreenelyConnectionError | None = None
-                try:
-                    spot_price_data = await self.hass.async_add_executor_job(
-                        self._api.get_spot_price, today_local
-                    )
-                except GreenelyConnectionError as err:
-                    spot_price_data = None
-                    spot_err = err
-
-                parsed_spot: GreenelyPricesData | None = None
-                if spot_price_data is not None and isinstance(
-                    spot_price_data.get("data"), dict
-                ):
-                    candidate_parsed = parse_spot_prices_data(
-                        spot_price_data, now_local
-                    )
-                    if candidate_parsed.current_day or rolled_fallback is None:
-                        parsed_spot = candidate_parsed
-
-                if parsed_spot is None:
-                    if rolled_fallback is not None:
-                        if not self._spot_fetch_unavailable:
-                            _LOGGER.warning(
-                                "Failed to fetch Greenely spot price data; retaining cached schedule for today"
-                            )
-                            self._spot_fetch_unavailable = True
-                        prices_data = rolled_fallback
-                        spot_fetch_failed = True
-                    else:
-                        self._spot_fetch_unavailable = False
-                        if spot_err is not None:
-                            raise spot_err
-                        raise UpdateFailed("Failed to fetch Greenely spot price data")
-                else:
-                    if self._spot_fetch_unavailable:
-                        _LOGGER.info("Fetching Greenely spot price data recovered")
-                        self._spot_fetch_unavailable = False
-                    prices_data = parsed_spot
-                    if is_complete_day(prices_data.current_day, today_local, local_tz):
-                        self._last_spot_price_date = today_local
-            else:
-                assert self.data is not None
-                prices_data, _ = rollover_prices_data(self.data, now_local)
-
-            current_year_month = (now_local.year, now_local.month)
-            if self._should_fetch_monthly_cost(now_local, now_utc):
-                try:
-                    monthly_data = await self.hass.async_add_executor_job(
-                        self._api.get_monthly_cost, today_local
-                    )
-                except GreenelyConnectionError:
-                    monthly_data = None
-                if monthly_data is not None:
-                    if self._monthly_cost_unavailable:
-                        _LOGGER.info("Fetching Greenely monthly cost data recovered")
-                        self._monthly_cost_unavailable = False
-                    current_month = calculate_monthly_cost(monthly_data)
-                    self._last_monthly_cost_fetch = now_utc
-                    self._last_monthly_cost_month = current_year_month
-                else:
-                    if not self._monthly_cost_unavailable:
-                        _LOGGER.warning(
-                            "Failed to fetch Greenely monthly cost; retaining previous value"
-                        )
-                        self._monthly_cost_unavailable = True
-                    current_month = (
-                        self.data.current_month
-                        if (
-                            self.data is not None
-                            and self._last_monthly_cost_month == current_year_month
-                        )
-                        else None
-                    )
-            else:
-                current_month = (
-                    self.data.current_month if self.data is not None else None
-                )
+            prices_data, spot_fetch_failed = await self._async_fetch_spot_prices(
+                now_local, today_local, local_tz
+            )
+            current_month = await self._async_fetch_monthly_cost(
+                now_local, today_local, now_utc
+            )
         except GreenelyAuthError as err:
             raise ConfigEntryAuthFailed(
-                "Invalid Greenely credentials; please reauthenticate"
+                translation_domain=DOMAIN,
+                translation_key="auth_failed",
             ) from err
         except GreenelyConnectionError as err:
             self.update_interval = DAY_AHEAD_RETRY_INTERVAL
-            raise UpdateFailed(f"Unable to connect to Greenely API: {err}") from err
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="cannot_connect",
+                translation_placeholders={"error": str(err)},
+            ) from err
         except UpdateFailed:
             self.update_interval = DAY_AHEAD_RETRY_INTERVAL
             raise
@@ -295,7 +330,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         api: GreenelyApi,
         facility_id: str,
         backfill_days: int = DEFAULT_STATISTICS_BACKFILL_DAYS,
-        config_entry: Any = None,
+        config_entry: GreenelyConfigEntry | None = None,
     ) -> None:
         super().__init__(
             hass,
@@ -308,7 +343,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         self._facility_id = str(facility_id)
         self._backfill_days = max(1, int(backfill_days))
         self._poll_jitter_seconds = compute_poll_jitter_seconds(self._facility_id)
-        self._cost_sync_unavailable: bool = False
+        self._cost_outage = _OutageState()
         self._backfill_completed: set[str] = set()
         self._backfill_logged: set[str] = set()
         self._pending_initial_import: dict[str, int] = {}
@@ -332,7 +367,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
                     consumption_id,
                     f"Greenely Energy {self._facility_id} Electricity Consumption",
                 ),
-                fetch_fn=self._api.get_hourly_usage,
+                fetch_fn=self._api.async_get_hourly_usage,
                 value_key="usage",
                 now_local=now_local,
                 local_tz=local_tz,
@@ -357,7 +392,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
                         f"Greenely Energy {self._facility_id} Electricity Cost",
                         currency=currency or DEFAULT_CURRENCY,
                     ),
-                    fetch_fn=self._api.get_hourly_cost,
+                    fetch_fn=self._api.async_get_hourly_cost,
                     value_key="cost",
                     now_local=now_local,
                     local_tz=local_tz,
@@ -365,18 +400,17 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
                     allow_negative=True,
                 )
             except (UpdateFailed, GreenelyConnectionError) as err:
-                if not self._cost_sync_unavailable:
-                    _LOGGER.warning(
-                        "Skipping Greenely electricity cost statistics: %s", err
-                    )
-                    self._cost_sync_unavailable = True
+                self._cost_outage.mark_unavailable(
+                    "Skipping Greenely electricity cost statistics: %s", err
+                )
             else:
-                if self._cost_sync_unavailable:
-                    _LOGGER.info("Greenely electricity cost statistics sync recovered")
-                    self._cost_sync_unavailable = False
+                self._cost_outage.mark_recovered(
+                    "Greenely electricity cost statistics sync recovered"
+                )
         except GreenelyAuthError as err:
             raise ConfigEntryAuthFailed(
-                "Invalid Greenely credentials; please reauthenticate"
+                translation_domain=DOMAIN,
+                translation_key="auth_failed",
             ) from err
         except GreenelyConnectionError as err:
             self.update_interval = compute_next_statistics_update_interval(
@@ -384,7 +418,11 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
                 is_single_hour_behind=False,
                 jitter_seconds=self._poll_jitter_seconds,
             )
-            raise UpdateFailed(f"Unable to connect to Greenely API: {err}") from err
+            raise UpdateFailed(
+                translation_domain=DOMAIN,
+                translation_key="cannot_connect",
+                translation_placeholders={"error": str(err)},
+            ) from err
         except UpdateFailed:
             self.update_interval = compute_next_statistics_update_interval(
                 now_local,
@@ -472,7 +510,9 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
     async def _async_sync_series(
         self,
         metadata: StatisticMetaData,
-        fetch_fn: Callable[[date, date], dict[str, Any] | list[dict[str, Any]] | None],
+        fetch_fn: Callable[
+            [date, date], Awaitable[dict[str, Any] | list[dict[str, Any]] | None]
+        ],
         value_key: str,
         now_local: datetime,
         local_tz: tzinfo,
@@ -621,7 +661,9 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
 
     async def _async_fetch_chunked_hourly(
         self,
-        fetch_fn: Callable[[date, date], dict[str, Any] | list[dict[str, Any]] | None],
+        fetch_fn: Callable[
+            [date, date], Awaitable[dict[str, Any] | list[dict[str, Any]] | None]
+        ],
         start_date: date,
         end_date: date,
         value_key: str,
@@ -635,12 +677,15 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
 
         while chunk_start < end_date:
             chunk_end = min(chunk_start + timedelta(days=MAX_FETCH_CHUNK_DAYS), end_date)
-            response = await self.hass.async_add_executor_job(
-                fetch_fn, chunk_start, chunk_end
-            )
+            response = await fetch_fn(chunk_start, chunk_end)
             if response is None:
                 raise UpdateFailed(
-                    f"Failed to fetch Greenely hourly data for {chunk_start} -> {chunk_end}"
+                    translation_domain=DOMAIN,
+                    translation_key="hourly_data_fetch_failed",
+                    translation_placeholders={
+                        "start_date": chunk_start.isoformat(),
+                        "end_date": chunk_end.isoformat(),
+                    },
                 )
             for dt_utc, val in parse_hourly_entries(
                 response,

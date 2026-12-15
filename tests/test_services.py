@@ -474,7 +474,7 @@ class TestServices(unittest.TestCase):
             {"date": "2026-10-25", "time": "02:00", "price": 1.3, "level": "expensive"},
             {"date": "2026-10-25", "time": "03:00", "price": 1.4, "level": "expensive"},
         ]
-        slots = services_mod._synthesize_slots(dst_entries, timedelta(hours=1), STOCKHOLM)
+        slots = prices_mod._synthesize_slots(dst_entries, timedelta(hours=1), STOCKHOLM)
         self.assertEqual(
             [s.start.isoformat() for s in slots],
             [

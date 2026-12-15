@@ -6,8 +6,10 @@ from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 import logging
 import math
-from typing import Any
+from typing import Any, TypedDict
 from zoneinfo import ZoneInfo
+
+from .const import COST_SCALE_DIVISOR
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -49,6 +51,15 @@ PRICE_LEVEL_EXPENSIVE_MIN_RATIO = 1.15
 PRICE_LEVEL_VERY_EXPENSIVE_MIN_RATIO = 1.40
 
 
+class PriceEntry(TypedDict):
+    """Serialized price schedule item exposed on sensor attributes."""
+
+    date: str
+    time: str
+    price: float
+    level: str | None
+
+
 @dataclass(frozen=True)
 class PriceSlot:
     """Timezone-aware spot price interval for DST-exact lookup and actions."""
@@ -64,17 +75,17 @@ class GreenelyPricesData:
     """Current spot price, daily price schedules, and monthly cost."""
 
     current_price: float | None = None
-    current_day: list[dict[str, Any]] = field(default_factory=list)
-    next_day: list[dict[str, Any]] = field(default_factory=list)
-    previous_day: list[dict[str, Any]] = field(default_factory=list)
+    current_day: list[PriceEntry] = field(default_factory=list)
+    next_day: list[PriceEntry] = field(default_factory=list)
+    previous_day: list[PriceEntry] = field(default_factory=list)
     current_month: int | None = None
     price_level: str | None = None
     reference_average: float | None = None
     price_ratio: float | None = None
     quarter_hourly_current_price: float | None = None
-    quarter_hourly_current_day: list[dict[str, Any]] = field(default_factory=list)
-    quarter_hourly_next_day: list[dict[str, Any]] = field(default_factory=list)
-    quarter_hourly_previous_day: list[dict[str, Any]] = field(default_factory=list)
+    quarter_hourly_current_day: list[PriceEntry] = field(default_factory=list)
+    quarter_hourly_next_day: list[PriceEntry] = field(default_factory=list)
+    quarter_hourly_previous_day: list[PriceEntry] = field(default_factory=list)
     quarter_hourly_price_level: str | None = None
     quarter_hourly_reference_average: float | None = None
     quarter_hourly_price_ratio: float | None = None
@@ -88,7 +99,7 @@ class GreenelyPricesData:
 
 def format_price(price: float) -> float:
     """Convert Greenely's spot price unit to currency/kWh rounded to 4 decimals."""
-    value = round(price / 100_000.0, 4)
+    value = round(price / COST_SCALE_DIVISOR, 4)
     return 0.0 if value == 0 else value
 
 
@@ -135,7 +146,7 @@ def calculate_monthly_cost(monthly_data: dict[str, Any] | None) -> int | None:
         and not isinstance(value.get("cost"), bool)
         and math.isfinite(value["cost"])
     )
-    return round(total_cost / 100000)
+    return round(total_cost / COST_SCALE_DIVISOR)
 
 
 def _to_utc_cmp(dt: datetime) -> datetime:
@@ -395,25 +406,6 @@ def parse_spot_prices_data(
     )
 
 
-def parse_spot_prices(
-    spot_price_data: dict[str, Any],
-    now_local: datetime,
-) -> tuple[
-    float | None,
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-    list[dict[str, Any]],
-]:
-    """Parse Greenely spot-price payload into hourly current price and daily schedules."""
-    parsed = parse_spot_prices_data(spot_price_data, now_local)
-    return (
-        parsed.current_price,
-        parsed.current_day,
-        parsed.next_day,
-        parsed.previous_day,
-    )
-
-
 def _expected_day_hours(target_date: date, local_tz: tzinfo) -> int:
     """Return the exact number of local hours (23, 24, or 25) in target_date."""
     start_local = datetime(
@@ -489,6 +481,34 @@ def _select_yesterday_series(
     return []
 
 
+def _rollover_series[T](
+    prev_val: list[T],
+    curr_val: list[T],
+    next_val: list[T],
+    *,
+    prev_date: str | None,
+    curr_date: str | None,
+    next_date: str | None,
+    today_str: str,
+    yesterday_str: str,
+) -> tuple[list[T], list[T], list[T]]:
+    """Rotate a (previous, current, next) series to match today_str / yesterday_str."""
+    if curr_date == today_str:
+        return prev_val, curr_val, next_val
+    new_prev = _select_yesterday_series(
+        prev_val,
+        curr_val,
+        next_val,
+        prev_date,
+        curr_date,
+        next_date,
+        yesterday_str,
+    )
+    if next_date == today_str:
+        return new_prev, next_val, []
+    return new_prev, [], []
+
+
 def rollover_prices_data(
     data: GreenelyPricesData,
     now_local: datetime,
@@ -510,73 +530,36 @@ def rollover_prices_data(
     next_date = _schedule_date(data.next_day) or _schedule_date(
         data.quarter_hourly_next_day
     )
-    needs_refresh = False
+    needs_refresh = curr_date != today_str and next_date != today_str
 
-    if curr_date == today_str:
-        h_curr, h_next, h_prev = data.current_day, data.next_day, data.previous_day
-        h_slots_curr, h_slots_next, h_slots_prev = (
-            data.hourly_slots_current_day,
-            data.hourly_slots_next_day,
-            data.hourly_slots_previous_day,
-        )
-        q_curr, q_next, q_prev = (
-            data.quarter_hourly_current_day,
-            data.quarter_hourly_next_day,
-            data.quarter_hourly_previous_day,
-        )
-        q_slots_curr, q_slots_next, q_slots_prev = (
-            data.quarter_hourly_slots_current_day,
-            data.quarter_hourly_slots_next_day,
-            data.quarter_hourly_slots_previous_day,
-        )
-    else:
-        h_prev = _select_yesterday_series(
-            data.previous_day,
-            data.current_day,
-            data.next_day,
-            prev_date,
-            curr_date,
-            next_date,
-            yesterday_str,
-        )
-        h_slots_prev = _select_yesterday_series(
-            data.hourly_slots_previous_day,
-            data.hourly_slots_current_day,
-            data.hourly_slots_next_day,
-            prev_date,
-            curr_date,
-            next_date,
-            yesterday_str,
-        )
-        q_prev = _select_yesterday_series(
-            data.quarter_hourly_previous_day,
-            data.quarter_hourly_current_day,
-            data.quarter_hourly_next_day,
-            prev_date,
-            curr_date,
-            next_date,
-            yesterday_str,
-        )
-        q_slots_prev = _select_yesterday_series(
-            data.quarter_hourly_slots_previous_day,
-            data.quarter_hourly_slots_current_day,
-            data.quarter_hourly_slots_next_day,
-            prev_date,
-            curr_date,
-            next_date,
-            yesterday_str,
-        )
-        if next_date == today_str:
-            h_curr, h_next = data.next_day, []
-            h_slots_curr, h_slots_next = data.hourly_slots_next_day, []
-            q_curr, q_next = data.quarter_hourly_next_day, []
-            q_slots_curr, q_slots_next = data.quarter_hourly_slots_next_day, []
-        else:
-            h_curr, h_next = [], []
-            h_slots_curr, h_slots_next = [], []
-            q_curr, q_next = [], []
-            q_slots_curr, q_slots_next = [], []
-            needs_refresh = True
+    rollover_kwargs = {
+        "prev_date": prev_date,
+        "curr_date": curr_date,
+        "next_date": next_date,
+        "today_str": today_str,
+        "yesterday_str": yesterday_str,
+    }
+    h_prev, h_curr, h_next = _rollover_series(
+        data.previous_day, data.current_day, data.next_day, **rollover_kwargs
+    )
+    h_slots_prev, h_slots_curr, h_slots_next = _rollover_series(
+        data.hourly_slots_previous_day,
+        data.hourly_slots_current_day,
+        data.hourly_slots_next_day,
+        **rollover_kwargs,
+    )
+    q_prev, q_curr, q_next = _rollover_series(
+        data.quarter_hourly_previous_day,
+        data.quarter_hourly_current_day,
+        data.quarter_hourly_next_day,
+        **rollover_kwargs,
+    )
+    q_slots_prev, q_slots_curr, q_slots_next = _rollover_series(
+        data.quarter_hourly_slots_previous_day,
+        data.quarter_hourly_slots_current_day,
+        data.quarter_hourly_slots_next_day,
+        **rollover_kwargs,
+    )
 
     h_current_price = _find_active_price(
         h_slots_curr, h_curr, now_local, now_local.strftime("%H:00")
@@ -646,3 +629,84 @@ def compute_next_prices_update_interval(
         if until_day_ahead < PRICES_UPDATE_INTERVAL:
             return max(until_day_ahead, MIN_DYNAMIC_UPDATE_INTERVAL)
     return PRICES_UPDATE_INTERVAL
+
+
+def _synthesize_slots(
+    entries: list[PriceEntry],
+    duration: timedelta,
+    local_tz: tzinfo,
+) -> list[PriceSlot]:
+    """Build PriceSlot objects from dict schedule entries when slots are absent."""
+    slots: list[PriceSlot] = []
+    seen_utc: set[int] = set()
+    for entry in entries:
+        naive = datetime.strptime(
+            f"{entry['date']} {entry['time']}", "%Y-%m-%d %H:%M"
+        )
+        t0 = naive.replace(tzinfo=local_tz, fold=0)
+        t1 = naive.replace(tzinfo=local_tz, fold=1)
+        t0_utc = t0.astimezone(UTC)
+        if t0.utcoffset() != t1.utcoffset() and int(t0_utc.timestamp()) in seen_utc:
+            start_local = t1
+            start_utc = t1.astimezone(UTC)
+        else:
+            start_local = t0
+            start_utc = t0_utc
+        seen_utc.add(int(start_utc.timestamp()))
+        end_local = (start_utc + duration).astimezone(local_tz)
+        slots.append(
+            PriceSlot(
+                start=start_local,
+                end=end_local,
+                price=entry["price"],
+                level=entry.get("level"),
+            )
+        )
+    return slots
+
+
+def collect_price_slots(
+    data: GreenelyPricesData,
+    resolution: str,
+    day: str,
+    local_tz: tzinfo,
+) -> list[PriceSlot]:
+    """Return ordered PriceSlots for the requested resolution and day filter."""
+    if resolution == "hourly":
+        slots_by_day = {
+            "previous_day": data.hourly_slots_previous_day,
+            "current_day": data.hourly_slots_current_day,
+            "next_day": data.hourly_slots_next_day,
+        }
+        dicts_by_day = {
+            "previous_day": data.previous_day,
+            "current_day": data.current_day,
+            "next_day": data.next_day,
+        }
+        duration = timedelta(hours=1)
+    else:
+        slots_by_day = {
+            "previous_day": data.quarter_hourly_slots_previous_day,
+            "current_day": data.quarter_hourly_slots_current_day,
+            "next_day": data.quarter_hourly_slots_next_day,
+        }
+        dicts_by_day = {
+            "previous_day": data.quarter_hourly_previous_day,
+            "current_day": data.quarter_hourly_current_day,
+            "next_day": data.quarter_hourly_next_day,
+        }
+        duration = timedelta(minutes=15)
+
+    day_keys = (
+        ("previous_day", "current_day", "next_day") if day == "all" else (day,)
+    )
+    collected: list[PriceSlot] = []
+    for day_key in day_keys:
+        day_slots = slots_by_day[day_key]
+        if day_slots:
+            collected.extend(day_slots)
+        else:
+            collected.extend(
+                _synthesize_slots(dicts_by_day[day_key], duration, local_tz)
+            )
+    return collected

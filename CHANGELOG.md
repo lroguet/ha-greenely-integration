@@ -5,6 +5,29 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.4-beta.3] - 2026-12-15
+
+### Added
+- Diagnostics download (`diagnostics.py`) with automatic redaction of credentials and PII.
+- Icon translations (`icons.json`) with per-state icons for relative price level sensors and a service icon for `greenely_energy.get_prices`.
+- Reconfiguration flow (`async_step_reconfigure`) to update Greenely credentials from the UI without waiting for authentication failure, with email/facility placeholders in reauth and reconfigure prompts.
+- Translations for all setup/coordinator exceptions and custom sensor attributes (`en`, `fi`, `sv`), plus `"connectivity": ["cloud"]` in `manifest.json`.
+- Project tooling config (`pyproject.toml`) and Ruff linting / coverage gate in GitHub Actions workflows.
+
+### Changed
+- Migrated `GreenelyApi` to native `async` using Home Assistant's injected `httpx.AsyncClient` and `asyncio.Lock`.
+- Refactored price and price-level sensors onto `SensorEntityDescription` with `suggested_display_precision`, extracted coordinator outage/fetch helpers, and consolidated shared constants in `const.py`.
+- Automatically remove orphaned entity registry entries when `prices` or `energy_statistics` options are disabled on reload.
+- Relaxed minimum Home Assistant version in `hacs.json` to `2026.11.0`.
+
+### Fixed
+- Prevented pending initial Long-Term Statistics backfills from triggering a shorter 7-day backfill that resets cumulative sums before recorder commits, and guarded `extract_last_stat()` against null/invalid `sum` values.
+- Replaced naive timestamp shifting with PEP 495 DST disambiguation across statistics, spot prices, and service slot synthesis, fixing spring-forward +1h cascades and non-epoch fall-back lookups.
+- Removed eager top-level `ensure_auth()` calls from coordinators so cached spot prices and up-to-date statistics survive JWT expiry during outages, and protected cached schedules from empty `{"data": {}}` responses, boundary-crossing races, and stale `current_month` values across month rollovers.
+- Evaluated Nord Pool `13:00` day-ahead publication in `Europe/Stockholm` (CET/CEST) and checked exact DST day lengths (`23`/`24`/`25` hours) in `is_complete_day()`.
+- Kept `GreenelyPricesCoordinator` polling active for `greenely_energy.get_prices` even when all price sensors are disabled, shut down coordinators if platform setup fails, and allowed translated `ServiceValidationError` checks to execute for `get_prices`.
+- Hardened API token/header concurrency, JWT whitespace stripping, `"data"` key validation, HTTP `400`/`422`-only hourly cost fallback, URL encoding for facility IDs, IEEE 754 price-level ratio consistency, and config/reauth/options edge cases.
+
 ## [1.3.4-beta.2] - 2026-12-15
 
 ### Changed

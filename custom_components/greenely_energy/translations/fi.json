@@ -1,8 +1,9 @@
 {
     "config": {
         "abort": {
-            "already_configured": "Laite on jo määritetty",
+            "already_configured": "Käyttöpaikka on jo määritetty",
             "reauth_successful": "Uudelleentodennus onnistui",
+            "reconfigure_successful": "Uudelleenmääritys onnistui",
             "wrong_account": "Kirjautuneella Greenely-tilillä ei ole pääsyä määritettyyn käyttöpaikkaan"
         },
         "error": {
@@ -31,8 +32,20 @@
                     "email": "Greenely-tilisi sähköpostiosoite.",
                     "password": "Greenely-tilisi päivitetty salasana."
                 },
-                "description": "Greenely-tunnuksesi eivät ole enää voimassa. Kirjaudu uudelleen sisään jatkaaksesi sähkötietojen tuontia.",
+                "description": "Greenely-tunnuksesi tilille {email} (käyttöpaikka {facility_id}) eivät ole enää voimassa. Kirjaudu uudelleen sisään jatkaaksesi sähkötietojen tuontia.",
                 "title": "Todenna Greenely Energy uudelleen"
+            },
+            "reconfigure": {
+                "data": {
+                    "email": "Sähköposti",
+                    "password": "Salasana"
+                },
+                "data_description": {
+                    "email": "Greenely-tilisi sähköpostiosoite.",
+                    "password": "Greenely-tilisi päivitetty salasana."
+                },
+                "description": "Päivitä Greenely-tunnuksesi tilille {email} (käyttöpaikka {facility_id}).",
+                "title": "Määritä Greenely Energy uudelleen"
             },
             "user": {
                 "data": {
@@ -58,10 +71,32 @@
                     "normal": "Normaali",
                     "very_cheap": "Erittäin halpa",
                     "very_expensive": "Erittäin kallis"
+                },
+                "state_attributes": {
+                    "price_ratio": {
+                        "name": "Hintasuhde"
+                    },
+                    "reference_average": {
+                        "name": "Päivän vertailukeskiarvo"
+                    }
                 }
             },
             "prices": {
-                "name": "Sähkön hinnat"
+                "name": "Sähkön hinnat",
+                "state_attributes": {
+                    "current_day": {
+                        "name": "Tämän päivän hinnat"
+                    },
+                    "current_month": {
+                        "name": "Kuluvan kuukauden kustannus"
+                    },
+                    "next_day": {
+                        "name": "Huomisen hinnat"
+                    },
+                    "previous_day": {
+                        "name": "Eilisen hinnat"
+                    }
+                }
             },
             "quarter_hourly_price_level": {
                 "name": "Varttihintataso",
@@ -71,22 +106,61 @@
                     "normal": "Normaali",
                     "very_cheap": "Erittäin halpa",
                     "very_expensive": "Erittäin kallis"
+                },
+                "state_attributes": {
+                    "price_ratio": {
+                        "name": "Hintasuhde"
+                    },
+                    "reference_average": {
+                        "name": "Päivän vertailukeskiarvo"
+                    }
                 }
             },
             "quarter_hourly_prices": {
-                "name": "Varttihinnat"
+                "name": "Varttihinnat",
+                "state_attributes": {
+                    "current_day": {
+                        "name": "Tämän päivän hinnat"
+                    },
+                    "current_month": {
+                        "name": "Kuluvan kuukauden kustannus"
+                    },
+                    "next_day": {
+                        "name": "Huomisen hinnat"
+                    },
+                    "previous_day": {
+                        "name": "Eilisen hinnat"
+                    }
+                }
             },
             "yesterday_usage": {
-                "name": "Eilisen kulutus"
+                "name": "Eilisen kulutus",
+                "state_attributes": {
+                    "date": {
+                        "name": "Päivämäärä"
+                    }
+                }
             }
         }
     },
     "exceptions": {
+        "auth_failed": {
+            "message": "Virheelliset Greenely-tunnukset; todenna uudelleen."
+        },
+        "cannot_connect": {
+            "message": "Yhteyden muodostaminen Greenely-rajapintaan epäonnistui: {error}"
+        },
         "config_entry_ambiguous": {
             "message": "Useammassa Greenely Energy -määrityksessä on hinnat käytössä; määritä config_entry."
         },
         "config_entry_not_found": {
             "message": "Greenely Energy -määritystä {entry_id} ei löytynyt tai se ei ole ladattu."
+        },
+        "facility_lookup_failed": {
+            "message": "Greenely-käyttöpaikan tunnisteen haku epäonnistui."
+        },
+        "hourly_data_fetch_failed": {
+            "message": "Greenely-tuntitietojen haku aikaväliltä {start_date}–{end_date} epäonnistui."
         },
         "invalid_day": {
             "message": "Tuntematon päiväsuodatin {day}. Valitse previous_day, current_day, next_day tai all."
@@ -99,6 +173,9 @@
         },
         "prices_unavailable": {
             "message": "Pörssihintatietoja ei ole vielä saatavilla tälle Greenely Energy -määritykselle."
+        },
+        "spot_prices_fetch_failed": {
+            "message": "Greenely-pörssihintatietojen haku epäonnistui."
         }
     },
     "options": {
@@ -106,12 +183,12 @@
             "init": {
                 "data": {
                     "energy_statistics": "Energianäkymän tilastot",
-                    "prices": "Hinta-anturi",
+                    "prices": "Pörssihinnat",
                     "statistics_backfill_days": "Tilastojen historiapäivät"
                 },
                 "data_description": {
                     "energy_statistics": "Tuo tuntikohtainen kulutus ja kustannus Home Assistantin pitkäaikaistilastoihin ja ota käyttöön eilisen kulutuksen anturi.",
-                    "prices": "Luo anturit tuntikohtaiselle ja varttikohtaiselle pörssihinnalle sekä suhteelliselle hintatasolle.",
+                    "prices": "Ota käyttöön tunti- ja varttikohtaiset pörssihinta-anturit, hintatasoanturit sekä get_prices-toiminto.",
                     "statistics_backfill_days": "Ensimmäisen käyttöönoton yhteydessä tuotavan tuntihistorian päivien määrä (1–3650)."
                 },
                 "title": "Greenely Energy -asetukset"

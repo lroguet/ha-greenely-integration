@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any, TypeVar
+from typing import Any
 
 from homeassistant.helpers.device_registry import DeviceEntryType, DeviceInfo
 from homeassistant.helpers.update_coordinator import (
@@ -12,10 +12,10 @@ from homeassistant.helpers.update_coordinator import (
 
 from .const import DOMAIN
 
-_CoordinatorT = TypeVar("_CoordinatorT", bound=DataUpdateCoordinator[Any])
 
-
-class GreenelyEntity(CoordinatorEntity[_CoordinatorT]):
+class GreenelyEntity[_CoordinatorT: DataUpdateCoordinator[Any]](
+    CoordinatorEntity[_CoordinatorT]
+):
     """Base entity for Greenely Energy sensors."""
 
     _attr_has_entity_name = True

@@ -1,8 +1,9 @@
 {
     "config": {
         "abort": {
-            "already_configured": "Device is already configured",
+            "already_configured": "Facility is already configured",
             "reauth_successful": "Reauthentication was successful",
+            "reconfigure_successful": "Reconfiguration was successful",
             "wrong_account": "The signed-in Greenely account does not have access to the configured facility"
         },
         "error": {
@@ -31,8 +32,20 @@
                     "email": "The email address for your Greenely account.",
                     "password": "The updated password for your Greenely account."
                 },
-                "description": "Your Greenely credentials are no longer valid. Sign in again to continue importing electricity data.",
+                "description": "Your Greenely credentials for {email} (facility {facility_id}) are no longer valid. Sign in again to continue importing electricity data.",
                 "title": "Reauthenticate Greenely Energy"
+            },
+            "reconfigure": {
+                "data": {
+                    "email": "Email",
+                    "password": "Password"
+                },
+                "data_description": {
+                    "email": "The email address for your Greenely account.",
+                    "password": "The updated password for your Greenely account."
+                },
+                "description": "Update your Greenely credentials for {email} (facility {facility_id}).",
+                "title": "Reconfigure Greenely Energy"
             },
             "user": {
                 "data": {
@@ -58,10 +71,32 @@
                     "normal": "Normal",
                     "very_cheap": "Very cheap",
                     "very_expensive": "Very expensive"
+                },
+                "state_attributes": {
+                    "price_ratio": {
+                        "name": "Price ratio"
+                    },
+                    "reference_average": {
+                        "name": "Reference daily average"
+                    }
                 }
             },
             "prices": {
-                "name": "Prices"
+                "name": "Prices",
+                "state_attributes": {
+                    "current_day": {
+                        "name": "Today's prices"
+                    },
+                    "current_month": {
+                        "name": "Current month cost"
+                    },
+                    "next_day": {
+                        "name": "Tomorrow's prices"
+                    },
+                    "previous_day": {
+                        "name": "Yesterday's prices"
+                    }
+                }
             },
             "quarter_hourly_price_level": {
                 "name": "Quarter-hourly price level",
@@ -71,22 +106,61 @@
                     "normal": "Normal",
                     "very_cheap": "Very cheap",
                     "very_expensive": "Very expensive"
+                },
+                "state_attributes": {
+                    "price_ratio": {
+                        "name": "Price ratio"
+                    },
+                    "reference_average": {
+                        "name": "Reference daily average"
+                    }
                 }
             },
             "quarter_hourly_prices": {
-                "name": "Quarter-hourly prices"
+                "name": "Quarter-hourly prices",
+                "state_attributes": {
+                    "current_day": {
+                        "name": "Today's prices"
+                    },
+                    "current_month": {
+                        "name": "Current month cost"
+                    },
+                    "next_day": {
+                        "name": "Tomorrow's prices"
+                    },
+                    "previous_day": {
+                        "name": "Yesterday's prices"
+                    }
+                }
             },
             "yesterday_usage": {
-                "name": "Yesterday usage"
+                "name": "Yesterday usage",
+                "state_attributes": {
+                    "date": {
+                        "name": "Date"
+                    }
+                }
             }
         }
     },
     "exceptions": {
+        "auth_failed": {
+            "message": "Invalid Greenely credentials; please reauthenticate."
+        },
+        "cannot_connect": {
+            "message": "Unable to connect to the Greenely API: {error}"
+        },
         "config_entry_ambiguous": {
             "message": "Multiple Greenely Energy entries have prices enabled; specify a config_entry."
         },
         "config_entry_not_found": {
             "message": "Greenely Energy config entry {entry_id} was not found or is not loaded."
+        },
+        "facility_lookup_failed": {
+            "message": "Unable to fetch the Greenely facility ID."
+        },
+        "hourly_data_fetch_failed": {
+            "message": "Failed to fetch Greenely hourly data for {start_date} to {end_date}."
         },
         "invalid_day": {
             "message": "Unsupported day filter {day}. Choose previous_day, current_day, next_day, or all."
@@ -99,6 +173,9 @@
         },
         "prices_unavailable": {
             "message": "Spot price data is not available yet for this Greenely Energy config entry."
+        },
+        "spot_prices_fetch_failed": {
+            "message": "Failed to fetch Greenely spot price data."
         }
     },
     "options": {
@@ -106,12 +183,12 @@
             "init": {
                 "data": {
                     "energy_statistics": "Energy Dashboard statistics",
-                    "prices": "Price sensor",
+                    "prices": "Spot prices",
                     "statistics_backfill_days": "Statistics backfill days"
                 },
                 "data_description": {
                     "energy_statistics": "Import hourly consumption and cost into Home Assistant Long-Term Statistics and enable the yesterday usage sensor.",
-                    "prices": "Create hourly and quarter-hourly spot price and relative price level sensors.",
+                    "prices": "Enable hourly and quarter-hourly spot price sensors, price level sensors, and the get_prices action.",
                     "statistics_backfill_days": "Number of days of hourly history to import on first setup (1–3650)."
                 },
                 "title": "Greenely Energy Options"

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import re
 import struct
 import unittest
 
@@ -23,6 +24,7 @@ class TestIntegrationMetadata(unittest.TestCase):
         self.assertEqual(keys[2:], sorted(keys[2:]))
         self.assertEqual(manifest["domain"], "greenely_energy")
         self.assertEqual(manifest["name"], "Greenely Energy")
+        self.assertEqual(manifest["connectivity"], ["cloud"])
         self.assertRegex(
             manifest["version"], r"^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$"
         )
@@ -33,7 +35,9 @@ class TestIntegrationMetadata(unittest.TestCase):
         self.assertEqual(hacs["name"], "Greenely Energy")
         self.assertEqual(hacs["country"], ["FI", "SE"])
         self.assertNotIn("render_readme", hacs)
-        self.assertIn("homeassistant", hacs)
+        self.assertEqual(hacs["homeassistant"], "2026.11.0")
+        self.assertTrue(hacs["zip_release"])
+        self.assertEqual(hacs["filename"], "greenely_energy.zip")
 
     def test_translations_parity_and_entity_keys(self) -> None:
         trans_dir = REPO_ROOT / "custom_components" / "greenely_energy" / "translations"
@@ -65,6 +69,20 @@ class TestIntegrationMetadata(unittest.TestCase):
                     msg=f"Single-quoted placeholder in {lang}:{path}",
                 )
 
+        def assert_placeholder_parity(
+            ref_obj: object, other_obj: object, lang: str, path: str = ""
+        ) -> None:
+            if isinstance(ref_obj, dict) and isinstance(other_obj, dict):
+                for key in ref_obj:
+                    next_path = f"{path}.{key}" if path else key
+                    assert_placeholder_parity(ref_obj[key], other_obj[key], lang, next_path)
+            elif isinstance(ref_obj, str) and isinstance(other_obj, str):
+                self.assertEqual(
+                    set(re.findall(r"\{([^}]+)\}", ref_obj)),
+                    set(re.findall(r"\{([^}]+)\}", other_obj)),
+                    msg=f"Placeholder mismatch in {lang}:{path}",
+                )
+
         for lang, data in translations.items():
             self.assertEqual(
                 key_tree(en),
@@ -72,8 +90,9 @@ class TestIntegrationMetadata(unittest.TestCase):
                 msg=f"Key mismatch in {lang}.json",
             )
             assert_non_empty_strings(data, lang)
+            assert_placeholder_parity(en, data, lang)
             for section, steps in (
-                ("config", ("user", "facility", "reauth_confirm")),
+                ("config", ("user", "facility", "reauth_confirm", "reconfigure")),
                 ("options", ("init",)),
             ):
                 for step_id in steps:
@@ -119,14 +138,46 @@ class TestIntegrationMetadata(unittest.TestCase):
         self.assertEqual(
             set(en["exceptions"].keys()),
             {
-                "config_entry_not_found",
+                "auth_failed",
+                "cannot_connect",
                 "config_entry_ambiguous",
+                "config_entry_not_found",
+                "facility_lookup_failed",
+                "hourly_data_fetch_failed",
+                "invalid_day",
+                "invalid_resolution",
                 "prices_disabled",
                 "prices_unavailable",
-                "invalid_resolution",
-                "invalid_day",
+                "spot_prices_fetch_failed",
             },
         )
+
+    def test_icons_json_valid_and_matches_entities_and_services(self) -> None:
+        icons_path = REPO_ROOT / "custom_components" / "greenely_energy" / "icons.json"
+        self.assertTrue(icons_path.exists())
+        icons = json.loads(icons_path.read_text(encoding="utf-8"))
+
+        sensor_icons = icons["entity"]["sensor"]
+        self.assertEqual(
+            set(sensor_icons.keys()),
+            {
+                "yesterday_usage",
+                "prices",
+                "price_level",
+                "quarter_hourly_prices",
+                "quarter_hourly_price_level",
+            },
+        )
+        for key, spec in sensor_icons.items():
+            self.assertTrue(spec["default"].startswith("mdi:"), msg=key)
+            for state_key, state_icon in spec.get("state", {}).items():
+                self.assertTrue(state_icon.startswith("mdi:"), msg=f"{key}.{state_key}")
+                # Hassfest requires state icons to differ from default
+                self.assertNotEqual(
+                    state_icon, spec["default"], msg=f"{key}.{state_key}"
+                )
+
+        self.assertTrue(icons["services"]["get_prices"]["service"].startswith("mdi:"))
 
     def test_services_yaml_matches_translations(self) -> None:
         services_yaml = (

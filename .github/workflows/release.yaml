@@ -1,7 +1,7 @@
 name: Build and draft release with ZIP
 
 permissions:
-  contents: write
+  contents: read
 
 on:
   push:
@@ -18,11 +18,23 @@ jobs:
   release:
     name: Build greenely_energy.zip and create draft release
     runs-on: ubuntu-latest
+    permissions:
+      contents: write
     steps:
       - name: Checkout release tag
         uses: actions/checkout@v6
         with:
           ref: ${{ inputs.tag || github.ref_name }}
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+
+      - name: Run tests before packaging
+        run: |
+          pip install pytest pytest-cov
+          python3 -m pytest tests -v --cov=custom_components/greenely_energy --cov-branch --cov-fail-under=95
 
       - name: Verify manifest version matches tag
         env:
@@ -69,7 +81,7 @@ jobs:
               print(f"No CHANGELOG.md entry found for {version}; will fall back to --generate-notes")
           PY
 
-      - name: Create draft release with ZIP asset
+      - name: Create or update draft release with ZIP asset
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
@@ -78,7 +90,12 @@ jobs:
           if [[ "$TAG" == *-* ]]; then
             PRERELEASE_FLAG=(--prerelease)
           fi
-          if [ -f "$GITHUB_WORKSPACE/release_notes.md" ]; then
+          if gh release view "$TAG" >/dev/null 2>&1; then
+            gh release upload "$TAG" "$GITHUB_WORKSPACE/greenely_energy.zip" --clobber
+            if [ -f "$GITHUB_WORKSPACE/release_notes.md" ]; then
+              gh release edit "$TAG" --notes-file "$GITHUB_WORKSPACE/release_notes.md"
+            fi
+          elif [ -f "$GITHUB_WORKSPACE/release_notes.md" ]; then
             gh release create "$TAG" "$GITHUB_WORKSPACE/greenely_energy.zip" \
               --draft \
               "${PRERELEASE_FLAG[@]}" \

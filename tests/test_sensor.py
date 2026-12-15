@@ -24,8 +24,12 @@ sensor_mod = importlib.import_module("custom_components.greenely_energy.sensor")
 stats_mod = importlib.import_module("custom_components.greenely_energy.statistics")
 
 
+def _desc_by_key(key: str):
+    return next(d for d in sensor_mod.PRICES_SENSOR_DESCRIPTIONS if d.key == key)
+
+
 class TestSensors(unittest.TestCase):
-    """Tests for SensorEntity classes."""
+    """Tests for SensorEntity classes and EntityDescription wiring."""
 
     def test_yesterday_usage_sensor_reads_coordinator_data(self) -> None:
         coord = MagicMock()
@@ -33,6 +37,7 @@ class TestSensors(unittest.TestCase):
         sensor = sensor_mod.GreenelyYesterdayUsageSensor(coord, "123")
         self.assertIsNone(sensor.native_value)
         self.assertEqual(sensor.extra_state_attributes, {})
+        self.assertIsNone(sensor._attr_icon)
 
         coord.data = stats_mod.GreenelyStatisticsData(
             yesterday_usage_kwh=33.094,
@@ -53,6 +58,7 @@ class TestSensors(unittest.TestCase):
         self.assertEqual(sensor.unique_id, "123_yesterday_usage")
         self.assertEqual(sensor.device_class, "energy")
         self.assertEqual(sensor.native_unit_of_measurement, "kWh")
+        self.assertEqual(sensor.suggested_display_precision, 3)
         self.assertIsNone(sensor.state_class)
         self.assertEqual(sensor.native_value, 33.094)
         self.assertEqual(sensor.extra_state_attributes, {"date": "2026-11-27"})
@@ -60,12 +66,16 @@ class TestSensors(unittest.TestCase):
     def test_prices_sensor_attributes_and_none_when_missing(self) -> None:
         coord = MagicMock()
         coord.data = None
-        sensor = sensor_mod.GreenelyPricesSensor(coord, "123", currency="SEK")
+        sensor = sensor_mod.GreenelyPricesSensor(
+            coord, "123", _desc_by_key("prices"), currency="SEK"
+        )
         self.assertIsInstance(sensor, entity_mod.GreenelyEntity)
         self.assertTrue(sensor.has_entity_name)
         self.assertEqual(sensor.translation_key, "prices")
         self.assertEqual(sensor.unique_id, "123_prices")
         self.assertTrue(sensor.entity_registry_enabled_default)
+        self.assertIsNone(sensor._attr_icon)
+        self.assertEqual(sensor.suggested_display_precision, 2)
         self.assertEqual(
             sensor._unrecorded_attributes,
             frozenset({"current_day", "next_day", "previous_day"}),
@@ -96,7 +106,9 @@ class TestSensors(unittest.TestCase):
     def test_price_level_sensor_enum_and_attributes(self) -> None:
         coord = MagicMock()
         coord.data = None
-        sensor = sensor_mod.GreenelyPriceLevelSensor(coord, "123")
+        sensor = sensor_mod.GreenelyPricesSensor(
+            coord, "123", _desc_by_key("price_level")
+        )
         self.assertIsInstance(sensor, entity_mod.GreenelyEntity)
         self.assertTrue(sensor.has_entity_name)
         self.assertEqual(sensor.translation_key, "price_level")
@@ -108,6 +120,8 @@ class TestSensors(unittest.TestCase):
         )
         self.assertIsNone(sensor.state_class)
         self.assertIsNone(sensor.native_unit_of_measurement)
+        self.assertIsNone(sensor._attr_icon)
+        self.assertEqual(sensor._unrecorded_attributes, frozenset())
         self.assertIsNone(sensor.native_value)
         self.assertEqual(sensor.extra_state_attributes, {})
 
@@ -135,8 +149,8 @@ class TestSensors(unittest.TestCase):
     def test_quarter_hourly_prices_sensor_attributes_and_defaults(self) -> None:
         coord = MagicMock()
         coord.data = None
-        sensor = sensor_mod.GreenelyQuarterHourlyPricesSensor(
-            coord, "123", currency="EUR"
+        sensor = sensor_mod.GreenelyPricesSensor(
+            coord, "123", _desc_by_key("quarter_hourly_prices"), currency="EUR"
         )
         self.assertIsInstance(sensor, entity_mod.GreenelyEntity)
         self.assertTrue(sensor.has_entity_name)
@@ -145,6 +159,7 @@ class TestSensors(unittest.TestCase):
         self.assertEqual(sensor.unique_id, "123_quarter_hourly_prices")
         self.assertEqual(sensor.state_class, "measurement")
         self.assertEqual(sensor.native_unit_of_measurement, "EUR/kWh")
+        self.assertEqual(sensor.suggested_display_precision, 2)
         self.assertEqual(
             sensor._unrecorded_attributes,
             frozenset({"current_day", "next_day", "previous_day"}),
@@ -188,7 +203,6 @@ class TestSensors(unittest.TestCase):
             },
         )
 
-        # Absent quarter data & None current_month -> native_value None, no current_month key
         coord.data = prices_mod.GreenelyPricesData(current_price=1.25)
         self.assertIsNone(sensor.native_value)
         self.assertEqual(
@@ -199,7 +213,9 @@ class TestSensors(unittest.TestCase):
     def test_quarter_hourly_price_level_sensor_enum_and_defaults(self) -> None:
         coord = MagicMock()
         coord.data = None
-        sensor = sensor_mod.GreenelyQuarterHourlyPriceLevelSensor(coord, "123")
+        sensor = sensor_mod.GreenelyPricesSensor(
+            coord, "123", _desc_by_key("quarter_hourly_price_level")
+        )
         self.assertIsInstance(sensor, entity_mod.GreenelyEntity)
         self.assertTrue(sensor.has_entity_name)
         self.assertFalse(sensor.entity_registry_enabled_default)
@@ -247,10 +263,10 @@ class TestSensors(unittest.TestCase):
         prices_coord = MagicMock(last_update_success=True, data=None)
         sensors = [
             sensor_mod.GreenelyYesterdayUsageSensor(stats_coord, "123"),
-            sensor_mod.GreenelyPricesSensor(prices_coord, "123"),
-            sensor_mod.GreenelyPriceLevelSensor(prices_coord, "123"),
-            sensor_mod.GreenelyQuarterHourlyPricesSensor(prices_coord, "123"),
-            sensor_mod.GreenelyQuarterHourlyPriceLevelSensor(prices_coord, "123"),
+            *(
+                sensor_mod.GreenelyPricesSensor(prices_coord, "123", desc)
+                for desc in sensor_mod.PRICES_SENSOR_DESCRIPTIONS
+            ),
         ]
         for sensor in sensors:
             self.assertTrue(sensor.available)

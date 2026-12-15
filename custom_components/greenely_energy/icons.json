@@ -1,0 +1,38 @@
+{
+  "entity": {
+    "sensor": {
+      "price_level": {
+        "default": "mdi:gauge",
+        "state": {
+          "very_cheap": "mdi:gauge-empty",
+          "cheap": "mdi:gauge-low",
+          "expensive": "mdi:gauge-full",
+          "very_expensive": "mdi:flash-alert"
+        }
+      },
+      "prices": {
+        "default": "mdi:account-cash"
+      },
+      "quarter_hourly_price_level": {
+        "default": "mdi:gauge",
+        "state": {
+          "very_cheap": "mdi:gauge-empty",
+          "cheap": "mdi:gauge-low",
+          "expensive": "mdi:gauge-full",
+          "very_expensive": "mdi:flash-alert"
+        }
+      },
+      "quarter_hourly_prices": {
+        "default": "mdi:account-cash"
+      },
+      "yesterday_usage": {
+        "default": "mdi:lightning-bolt"
+      }
+    }
+  },
+  "services": {
+    "get_prices": {
+      "service": "mdi:cash-clock"
+    }
+  }
+}

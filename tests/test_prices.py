@@ -7,7 +7,7 @@ from datetime import UTC, date, datetime, timedelta
 import importlib
 from typing import Any
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 try:
     from tests.common import STOCKHOLM, install_ha_stubs
@@ -116,37 +116,38 @@ class TestPricesCoordinator(unittest.TestCase):
             }
         }
         now_local = datetime(2026, 11, 29, 10, 45, tzinfo=STOCKHOLM)
-        current, today, tomorrow, yesterday = prices_mod.parse_spot_prices(
-            payload, now_local
-        )
-        self.assertEqual(current, 1.25)
+        parsed = prices_mod.parse_spot_prices_data(payload, now_local)
+        self.assertEqual(parsed.current_price, 1.25)
         self.assertEqual(
-            today,
+            parsed.current_day,
             [
                 {"date": "2026-11-29", "time": "10:00", "price": 1.25, "level": "normal"},
                 {"date": "2026-11-29", "time": "11:00", "price": 1.5, "level": "normal"},
             ],
         )
         self.assertEqual(
-            tomorrow,
+            parsed.next_day,
             [{"date": "2026-11-30", "time": "00:00", "price": 0.8, "level": "normal"}],
         )
         self.assertEqual(
-            yesterday,
+            parsed.previous_day,
             [{"date": "2026-11-28", "time": "23:00", "price": 0.9, "level": "normal"}],
         )
 
     def test_prices_coordinator_updates_and_retains_month_on_partial_failure(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.get_spot_price.return_value = {
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_spot_price = AsyncMock()
+        api.async_get_monthly_cost = AsyncMock()
+        api.async_get_spot_price.return_value = {
             "data": _make_day_spot_payload(
                 date(2026, 11, 29),
                 base_price=100000,
                 overrides={10: 125000, 11: 150000},
             )
         }
-        api.get_monthly_cost.return_value = {
+        api.async_get_monthly_cost.return_value = {
             "0": {"cost": 12000000},
             "1": {"cost": 5500000},
             "2": {"cost": None},
@@ -157,8 +158,8 @@ class TestPricesCoordinator(unittest.TestCase):
         with patch.object(coord_mod.dt_util, "now", return_value=fixed_now):
             data = asyncio.run(coord.async_refresh())
 
-        api.get_spot_price.assert_called_once_with(date(2026, 11, 29))
-        api.get_monthly_cost.assert_called_once_with(date(2026, 11, 29))
+        api.async_get_spot_price.assert_called_once_with(date(2026, 11, 29))
+        api.async_get_monthly_cost.assert_called_once_with(date(2026, 11, 29))
         self.assertEqual(data.current_price, 1.25)
         self.assertEqual(data.current_month, 175)
         self.assertEqual(len(data.current_day), 24)
@@ -168,20 +169,20 @@ class TestPricesCoordinator(unittest.TestCase):
 
         # 1 hour later (< 13:00): spot prices skipped (0 calls), monthly cost fetched;
         # if monthly cost endpoint fails, previous value is retained
-        api.get_spot_price.reset_mock()
-        api.get_monthly_cost.reset_mock()
-        api.get_monthly_cost.return_value = None
+        api.async_get_spot_price.reset_mock()
+        api.async_get_monthly_cost.reset_mock()
+        api.async_get_monthly_cost.return_value = None
         later_morning = fixed_now + timedelta(hours=1)
         with patch.object(coord_mod.dt_util, "now", return_value=later_morning):
             data2 = asyncio.run(coord.async_refresh())
-        api.get_spot_price.assert_not_called()
-        api.get_monthly_cost.assert_called_once_with(date(2026, 11, 29))
+        api.async_get_spot_price.assert_not_called()
+        api.async_get_monthly_cost.assert_called_once_with(date(2026, 11, 29))
         self.assertEqual(data2.current_month, 175)
         self.assertEqual(data2.current_price, 1.5)
 
         # Spot price endpoint fails on a fresh coordinator with no cache -> UpdateFailed
         fresh_coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
-        api.get_spot_price.return_value = None
+        api.async_get_spot_price.return_value = None
         with (
             patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
             self.assertRaises(UpdateFailed),
@@ -189,7 +190,7 @@ class TestPricesCoordinator(unittest.TestCase):
             asyncio.run(fresh_coord._async_update_data())
 
         # Auth error raises ConfigEntryAuthFailed (via API call, not eager ensure_auth)
-        api.get_spot_price.side_effect = api_mod.GreenelyAuthError("expired")
+        api.async_get_spot_price.side_effect = api_mod.GreenelyAuthError("expired")
         with (
             patch.object(
                 coord_mod.dt_util,
@@ -250,7 +251,10 @@ class TestPricesCoordinator(unittest.TestCase):
     def test_rollover_prices_data_and_price_boundary_listener(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.get_spot_price.return_value = {
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_spot_price = AsyncMock()
+        api.async_get_monthly_cost = AsyncMock()
+        api.async_get_spot_price.return_value = {
             "data": {
                 "0": {
                     "localtime": "2026-11-29 10:00",
@@ -284,7 +288,7 @@ class TestPricesCoordinator(unittest.TestCase):
                 },
             }
         }
-        api.get_monthly_cost.return_value = {"0": {"cost": 5000000}}
+        api.async_get_monthly_cost.return_value = {"0": {"cost": 5000000}}
         coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
 
         # Safe no-op when data is None
@@ -308,16 +312,16 @@ class TestPricesCoordinator(unittest.TestCase):
             asyncio.run(coord.async_refresh())
         self.assertEqual(coord.data.current_price, 1.0)
         self.assertEqual(coord.data.quarter_hourly_current_price, 0.9)
-        api.get_spot_price.reset_mock()
-        api.get_monthly_cost.reset_mock()
+        api.async_get_spot_price.reset_mock()
+        api.async_get_monthly_cost.reset_mock()
 
         # At 10:15:01, 10:30:01, 10:45:01 -> quarter-hourly advances with 0 API calls; hourly stays 1.0
         for minute, expected_q in ((15, 1.0), (30, 1.1), (45, 1.2)):
             boundary_dt = datetime(2026, 11, 29, 10, minute, 1, tzinfo=STOCKHOLM)
             with patch.object(coord_mod.dt_util, "now", return_value=boundary_dt):
                 coord._handle_price_boundary(boundary_dt)
-            api.get_spot_price.assert_not_called()
-            api.get_monthly_cost.assert_not_called()
+            api.async_get_spot_price.assert_not_called()
+            api.async_get_monthly_cost.assert_not_called()
             self.assertEqual(coord.data.current_price, 1.0)
             self.assertEqual(coord.data.quarter_hourly_current_price, expected_q)
         self.assertEqual(len(listener_calls), 3)
@@ -329,8 +333,8 @@ class TestPricesCoordinator(unittest.TestCase):
             return_value=datetime(2026, 11, 29, 11, 0, 1, tzinfo=STOCKHOLM),
         ):
             coord._handle_price_boundary(datetime(2026, 11, 29, 11, 0, 1, tzinfo=STOCKHOLM))
-        api.get_spot_price.assert_not_called()
-        api.get_monthly_cost.assert_not_called()
+        api.async_get_spot_price.assert_not_called()
+        api.async_get_monthly_cost.assert_not_called()
         self.assertEqual(coord.data.current_price, 1.4)
         self.assertEqual(coord.data.quarter_hourly_current_price, 1.3)
         # Avg of [1.0, 1.4] is 1.2 -> 1.4 / 1.2 = 1.1667 (>= 1.15 -> expensive)
@@ -410,12 +414,15 @@ class TestPricesCoordinator(unittest.TestCase):
     def test_prices_coordinator_day_ahead_retries_skip_monthly_cost_until_hourly(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_spot_price = AsyncMock()
+        api.async_get_monthly_cost = AsyncMock()
         today_payload = _make_day_spot_payload(date(2026, 11, 29), base_price=100000)
         tomorrow_payload = _make_day_spot_payload(
             date(2026, 11, 30), base_price=80000, key_offset=100
         )
-        api.get_spot_price.return_value = {"data": today_payload}
-        api.get_monthly_cost.return_value = {"0": {"cost": 10000000}}
+        api.async_get_spot_price.return_value = {"data": today_payload}
+        api.async_get_monthly_cost.return_value = {"0": {"cost": 10000000}}
         coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
 
         # 13:05 initial fetch: calls both spot_price and monthly_cost; next_day missing -> 15m
@@ -426,19 +433,19 @@ class TestPricesCoordinator(unittest.TestCase):
         ):
             asyncio.run(coord.async_refresh())
         self.assertEqual(coord.update_interval, timedelta(minutes=15))
-        self.assertEqual(api.get_spot_price.call_count, 1)
-        self.assertEqual(api.get_monthly_cost.call_count, 1)
+        self.assertEqual(api.async_get_spot_price.call_count, 1)
+        self.assertEqual(api.async_get_monthly_cost.call_count, 1)
 
         # 13:20 retry (15m later): polls spot_price (now returns full next_day), SKIPS monthly_cost!
-        api.get_spot_price.return_value = {"data": {**today_payload, **tomorrow_payload}}
+        api.async_get_spot_price.return_value = {"data": {**today_payload, **tomorrow_payload}}
         with patch.object(
             coord_mod.dt_util,
             "now",
             return_value=datetime(2026, 11, 29, 13, 20, tzinfo=STOCKHOLM),
         ):
             data2 = asyncio.run(coord.async_refresh())
-        self.assertEqual(api.get_spot_price.call_count, 2)
-        self.assertEqual(api.get_monthly_cost.call_count, 1)
+        self.assertEqual(api.async_get_spot_price.call_count, 2)
+        self.assertEqual(api.async_get_monthly_cost.call_count, 1)
         self.assertEqual(data2.current_month, 100)
         self.assertEqual(coord.update_interval, timedelta(hours=1))
 
@@ -449,11 +456,11 @@ class TestPricesCoordinator(unittest.TestCase):
             return_value=datetime(2026, 11, 29, 14, 20, tzinfo=STOCKHOLM),
         ):
             asyncio.run(coord.async_refresh())
-        self.assertEqual(api.get_spot_price.call_count, 2)
-        self.assertEqual(api.get_monthly_cost.call_count, 2)
+        self.assertEqual(api.async_get_spot_price.call_count, 2)
+        self.assertEqual(api.async_get_monthly_cost.call_count, 2)
 
         # Auth failure raised from get_spot_price raises ConfigEntryAuthFailed
-        api.get_spot_price.side_effect = api_mod.GreenelyAuthError("invalid creds")
+        api.async_get_spot_price.side_effect = api_mod.GreenelyAuthError("invalid creds")
         with (
             patch.object(
                 coord_mod.dt_util,
@@ -467,7 +474,10 @@ class TestPricesCoordinator(unittest.TestCase):
     def test_prices_coordinator_retains_cached_today_on_day_ahead_failure(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.get_spot_price.return_value = {
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_spot_price = AsyncMock()
+        api.async_get_monthly_cost = AsyncMock()
+        api.async_get_spot_price.return_value = {
             "data": _make_day_spot_payload(
                 date(2026, 11, 29),
                 base_price=100000,
@@ -475,7 +485,7 @@ class TestPricesCoordinator(unittest.TestCase):
                 include_quarters=True,
             )
         }
-        api.get_monthly_cost.return_value = {"0": {"cost": 5000000}}
+        api.async_get_monthly_cost.return_value = {"0": {"cost": 5000000}}
         coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
 
         with patch.object(
@@ -486,7 +496,7 @@ class TestPricesCoordinator(unittest.TestCase):
             asyncio.run(coord.async_refresh())
 
         # Day-ahead check at 13:05 returns None -> keeps cached today (hourly & quarter-hourly) and retries in 15m
-        api.get_spot_price.return_value = None
+        api.async_get_spot_price.return_value = None
         with patch.object(
             coord_mod.dt_util,
             "now",
@@ -500,7 +510,7 @@ class TestPricesCoordinator(unittest.TestCase):
         self.assertEqual(coord.update_interval, timedelta(minutes=15))
 
         # ConnectionError on 13:35 retry -> also keeps cached today and keeps 15m interval
-        api.get_spot_price.side_effect = api_mod.GreenelyConnectionError("503")
+        api.async_get_spot_price.side_effect = api_mod.GreenelyConnectionError("503")
         with patch.object(
             coord_mod.dt_util,
             "now",
@@ -514,6 +524,9 @@ class TestPricesCoordinator(unittest.TestCase):
     def test_prices_coordinator_retries_on_partial_day_ahead_schedule(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_spot_price = AsyncMock()
+        api.async_get_monthly_cost = AsyncMock()
         today_payload = _make_day_spot_payload(date(2026, 11, 29), base_price=100000)
         partial_tomorrow = _make_day_spot_payload(
             date(2026, 11, 30), hours=6, base_price=80000, key_offset=100
@@ -521,8 +534,8 @@ class TestPricesCoordinator(unittest.TestCase):
         full_tomorrow_dst = _make_day_spot_payload(
             date(2026, 11, 30), hours=23, base_price=80000, key_offset=200
         )
-        api.get_spot_price.return_value = {"data": {**today_payload, **partial_tomorrow}}
-        api.get_monthly_cost.return_value = {"0": {"cost": 5000000}}
+        api.async_get_spot_price.return_value = {"data": {**today_payload, **partial_tomorrow}}
+        api.async_get_monthly_cost.return_value = {"0": {"cost": 5000000}}
         coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
 
         # 13:05 gets partial (6h) tomorrow -> keeps 15m retry interval!
@@ -536,7 +549,7 @@ class TestPricesCoordinator(unittest.TestCase):
         self.assertEqual(coord.update_interval, timedelta(minutes=15))
 
         # 13:20 gets 23h for a normal 24h day (Nov 30) -> still partial, keeps 15m retry!
-        api.get_spot_price.return_value = {
+        api.async_get_spot_price.return_value = {
             "data": {**today_payload, **full_tomorrow_dst}
         }
         with patch.object(
@@ -552,7 +565,7 @@ class TestPricesCoordinator(unittest.TestCase):
         full_tomorrow_24h = _make_day_spot_payload(
             date(2026, 11, 30), hours=24, base_price=80000, key_offset=300
         )
-        api.get_spot_price.return_value = {
+        api.async_get_spot_price.return_value = {
             "data": {**today_payload, **full_tomorrow_24h}
         }
         with patch.object(
@@ -563,7 +576,7 @@ class TestPricesCoordinator(unittest.TestCase):
             data2 = asyncio.run(coord.async_refresh())
         self.assertEqual(len(data2.next_day), 24)
         self.assertEqual(coord.update_interval, timedelta(hours=1))
-        self.assertEqual(api.get_spot_price.call_count, 3)
+        self.assertEqual(api.async_get_spot_price.call_count, 3)
 
         with patch.object(
             coord_mod.dt_util,
@@ -571,7 +584,7 @@ class TestPricesCoordinator(unittest.TestCase):
             return_value=datetime(2026, 11, 29, 14, 35, tzinfo=STOCKHOLM),
         ):
             asyncio.run(coord.async_refresh())
-        self.assertEqual(api.get_spot_price.call_count, 3)
+        self.assertEqual(api.async_get_spot_price.call_count, 3)
 
     def test_calculate_average_price(self) -> None:
         self.assertIsNone(prices_mod.calculate_average_price([]))
@@ -620,22 +633,25 @@ class TestPricesCoordinator(unittest.TestCase):
         }
         # Avg = (0.5 + 0.8 + 1.0 + 1.2 + 1.5) / 5 = 1.0
         now_local = datetime(2026, 11, 29, 2, 10, tzinfo=STOCKHOLM)
-        current, today, _, _ = prices_mod.parse_spot_prices(payload, now_local)
-        self.assertEqual(current, 1.0)
+        parsed = prices_mod.parse_spot_prices_data(payload, now_local)
+        self.assertEqual(parsed.current_price, 1.0)
         self.assertEqual(
-            [entry["level"] for entry in today],
+            [entry["level"] for entry in parsed.current_day],
             ["very_cheap", "cheap", "normal", "expensive", "very_expensive"],
         )
 
     def test_prices_coordinator_handles_missing_current_hour_and_non_positive_avg(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.get_monthly_cost.return_value = {}
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_spot_price = AsyncMock()
+        api.async_get_monthly_cost = AsyncMock()
+        api.async_get_monthly_cost.return_value = {}
         coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
         fixed_now = datetime(2026, 11, 29, 10, 15, tzinfo=STOCKHOLM)
 
         # Missing current hour -> current_price is None, reference_average populated, price_level & ratio None
-        api.get_spot_price.return_value = {
+        api.async_get_spot_price.return_value = {
             "data": {"0": {"localtime": "2026-11-29 09:00", "price": 100000}}
         }
         with patch.object(coord_mod.dt_util, "now", return_value=fixed_now):
@@ -647,7 +663,7 @@ class TestPricesCoordinator(unittest.TestCase):
 
         # Non-positive reference average with positive current hour -> very_expensive, price_ratio None
         coord2 = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
-        api.get_spot_price.return_value = {
+        api.async_get_spot_price.return_value = {
             "data": {
                 "0": {"localtime": "2026-11-29 09:00", "price": -50000},  # -0.5
                 "1": {"localtime": "2026-11-29 10:00", "price": 10000},   # 0.1
@@ -896,14 +912,17 @@ class TestPricesCoordinator(unittest.TestCase):
     def test_prices_coordinator_without_quarters_marks_day_complete(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_spot_price = AsyncMock()
+        api.async_get_monthly_cost = AsyncMock()
         today_payload = _make_day_spot_payload(
             date(2026, 11, 29), base_price=100000, include_quarters=False
         )
         tomorrow_payload = _make_day_spot_payload(
             date(2026, 11, 30), base_price=90000, key_offset=100, include_quarters=False
         )
-        api.get_spot_price.return_value = {"data": {**today_payload, **tomorrow_payload}}
-        api.get_monthly_cost.return_value = {"0": {"cost": 5000000}}
+        api.async_get_spot_price.return_value = {"data": {**today_payload, **tomorrow_payload}}
+        api.async_get_monthly_cost.return_value = {"0": {"cost": 5000000}}
         coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
         with patch.object(
             coord_mod.dt_util,
@@ -968,12 +987,15 @@ class TestPricesCoordinator(unittest.TestCase):
     def test_prices_coordinator_logs_once_on_degraded_outage_and_recovery(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_spot_price = AsyncMock()
+        api.async_get_monthly_cost = AsyncMock()
         today_payload = _make_day_spot_payload(date(2026, 11, 29), base_price=100000)
         tomorrow_payload = _make_day_spot_payload(
             date(2026, 11, 30), base_price=90000, key_offset=100
         )
-        api.get_spot_price.return_value = {"data": today_payload}
-        api.get_monthly_cost.return_value = {"0": {"cost": 5000000}}
+        api.async_get_spot_price.return_value = {"data": today_payload}
+        api.async_get_monthly_cost.return_value = {"0": {"cost": 5000000}}
         coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
 
         with patch.object(
@@ -984,8 +1006,8 @@ class TestPricesCoordinator(unittest.TestCase):
             asyncio.run(coord.async_refresh())
 
         # First degraded poll at 13:20 -> logs 1 warning for spot, 1 for monthly cost
-        api.get_spot_price.return_value = None
-        api.get_monthly_cost.return_value = None
+        api.async_get_spot_price.return_value = None
+        api.async_get_monthly_cost.return_value = None
         with (
             patch.object(
                 coord_mod.dt_util,
@@ -998,6 +1020,8 @@ class TestPricesCoordinator(unittest.TestCase):
         ):
             asyncio.run(coord.async_refresh())
         self.assertEqual(len(cm_warn.output), 2)
+        self.assertTrue(coord._spot_outage.is_unavailable)
+        self.assertTrue(coord._monthly_cost_outage.is_unavailable)
 
         # Subsequent failed polls while still unavailable -> no repeated warnings
         with (
@@ -1013,10 +1037,10 @@ class TestPricesCoordinator(unittest.TestCase):
             asyncio.run(coord.async_refresh())
 
         # Recovery poll at 15:30 -> logs 2 INFO recovery messages (spot + monthly cost)
-        api.get_spot_price.return_value = {
+        api.async_get_spot_price.return_value = {
             "data": {**today_payload, **tomorrow_payload}
         }
-        api.get_monthly_cost.return_value = {"0": {"cost": 6000000}}
+        api.async_get_monthly_cost.return_value = {"0": {"cost": 6000000}}
         with (
             patch.object(
                 coord_mod.dt_util,
@@ -1048,14 +1072,17 @@ class TestPricesCoordinator(unittest.TestCase):
     ) -> None:
         hass = HomeAssistant()
         api = MagicMock()
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_spot_price = AsyncMock()
+        api.async_get_monthly_cost = AsyncMock()
         today_payload = _make_day_spot_payload(date(2026, 11, 29), base_price=100000)
         tomorrow_payload = _make_day_spot_payload(
             date(2026, 11, 30), base_price=90000, key_offset=100
         )
-        api.get_spot_price.return_value = {
+        api.async_get_spot_price.return_value = {
             "data": {**today_payload, **tomorrow_payload}
         }
-        api.get_monthly_cost.return_value = {"0": {"cost": 5000000}}
+        api.async_get_monthly_cost.return_value = {"0": {"cost": 5000000}}
         coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
 
         with patch.object(
@@ -1080,7 +1107,7 @@ class TestPricesCoordinator(unittest.TestCase):
         )
 
         # Two days later (Dec 1) cached data has no schedule for Dec 1 -> ConnectionError raises UpdateFailed
-        api.get_spot_price.side_effect = api_mod.GreenelyConnectionError("offline")
+        api.async_get_spot_price.side_effect = api_mod.GreenelyConnectionError("offline")
         with (
             patch.object(
                 coord_mod.dt_util,
@@ -1095,10 +1122,13 @@ class TestPricesCoordinator(unittest.TestCase):
     def test_prices_coordinator_resets_short_update_interval_on_outage(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.get_spot_price.return_value = {
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_spot_price = AsyncMock()
+        api.async_get_monthly_cost = AsyncMock()
+        api.async_get_spot_price.return_value = {
             "data": _make_day_spot_payload(date(2026, 11, 29), base_price=100000)
         }
-        api.get_monthly_cost.return_value = {"0": {"cost": 5000000}}
+        api.async_get_monthly_cost.return_value = {"0": {"cost": 5000000}}
         coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
 
         # Poll at 12:59:30 sets a short dynamic interval (35s) to wake at 13:00:05
@@ -1112,7 +1142,7 @@ class TestPricesCoordinator(unittest.TestCase):
 
         # Outage during get_spot_price at 13:00:05 when cached today exists retains cache
         # and resets interval to 15m; when no cache exists, raises UpdateFailed and resets to 15m
-        api.get_spot_price.side_effect = api_mod.GreenelyConnectionError("503")
+        api.async_get_spot_price.side_effect = api_mod.GreenelyConnectionError("503")
         with patch.object(
             coord_mod.dt_util,
             "now",
@@ -1124,7 +1154,12 @@ class TestPricesCoordinator(unittest.TestCase):
 
         # Uncached spot-price ConnectionError with short interval raises UpdateFailed and resets to 15m
         conn_api = MagicMock()
-        conn_api.get_spot_price.side_effect = api_mod.GreenelyConnectionError("503")
+        conn_api.async_get_spot_price = AsyncMock()
+        conn_api.async_get_monthly_cost = AsyncMock()
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_spot_price = AsyncMock()
+        api.async_get_monthly_cost = AsyncMock()
+        conn_api.async_get_spot_price.side_effect = api_mod.GreenelyConnectionError("503")
         conn_coord = coord_mod.GreenelyPricesCoordinator(hass, conn_api, "123")
         conn_coord.update_interval = timedelta(seconds=35)
         with (
@@ -1140,7 +1175,12 @@ class TestPricesCoordinator(unittest.TestCase):
 
         # Uncached spot-price None failure with short interval also resets to 15m
         fresh_api = MagicMock()
-        fresh_api.get_spot_price.return_value = None
+        fresh_api.async_get_spot_price = AsyncMock()
+        fresh_api.async_get_monthly_cost = AsyncMock()
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_spot_price = AsyncMock()
+        api.async_get_monthly_cost = AsyncMock()
+        fresh_api.async_get_spot_price.return_value = None
         fresh_coord = coord_mod.GreenelyPricesCoordinator(hass, fresh_api, "123")
         fresh_coord.update_interval = timedelta(seconds=30)
         with (
@@ -1159,12 +1199,15 @@ class TestPricesCoordinator(unittest.TestCase):
     ) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.get_spot_price.return_value = {
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_spot_price = AsyncMock()
+        api.async_get_monthly_cost = AsyncMock()
+        api.async_get_spot_price.return_value = {
             "data": _make_day_spot_payload(
                 date(2026, 11, 29), base_price=100000, overrides={10: 125000, 11: 150000}
             )
         }
-        api.get_monthly_cost.return_value = {"0": {"cost": 17500000}}
+        api.async_get_monthly_cost.return_value = {"0": {"cost": 17500000}}
         coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
 
         with patch.object(
@@ -1178,7 +1221,7 @@ class TestPricesCoordinator(unittest.TestCase):
 
         # Next hour: get_monthly_cost raises GreenelyConnectionError -> keeps previous month
         # and still updates spot price without failing the whole coordinator
-        api.get_monthly_cost.side_effect = api_mod.GreenelyConnectionError("503")
+        api.async_get_monthly_cost.side_effect = api_mod.GreenelyConnectionError("503")
         with (
             patch.object(
                 coord_mod.dt_util,
@@ -1196,7 +1239,7 @@ class TestPricesCoordinator(unittest.TestCase):
         self.assertEqual(len(cm_warn.output), 1)
 
         # Auth error from get_monthly_cost still surfaces ConfigEntryAuthFailed
-        api.get_monthly_cost.side_effect = api_mod.GreenelyAuthError("invalid creds")
+        api.async_get_monthly_cost.side_effect = api_mod.GreenelyAuthError("invalid creds")
         with (
             patch.object(
                 coord_mod.dt_util,
@@ -1338,6 +1381,9 @@ class TestPricesCoordinator(unittest.TestCase):
     ) -> None:
         hass = HomeAssistant()
         api = MagicMock()
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_spot_price = AsyncMock()
+        api.async_get_monthly_cost = AsyncMock()
         today = date(2026, 11, 30)
         tomorrow = date(2026, 12, 1)
         today_payload = _make_day_spot_payload(
@@ -1346,8 +1392,8 @@ class TestPricesCoordinator(unittest.TestCase):
         tomorrow_payload = _make_day_spot_payload(
             tomorrow, base_price=90000, key_offset=100
         )
-        api.get_spot_price.return_value = {"data": today_payload}
-        api.get_monthly_cost.return_value = {"0": {"cost": 25000000}}
+        api.async_get_spot_price.return_value = {"data": today_payload}
+        api.async_get_monthly_cost.return_value = {"0": {"cost": 25000000}}
         coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
 
         with patch.object(
@@ -1357,11 +1403,11 @@ class TestPricesCoordinator(unittest.TestCase):
         ):
             asyncio.run(coord.async_refresh())
         # Eager ensure_auth should NOT be called by coordinator
-        api.ensure_auth.assert_not_called()
+        api.async_ensure_auth.assert_not_called()
 
         # Empty {"data": {}} or {"data": None} at 13:20 must NOT wipe cached today's 24h schedule!
         for bad_payload in ({"data": {}}, {"data": None}):
-            api.get_spot_price.return_value = bad_payload
+            api.async_get_spot_price.return_value = bad_payload
             with patch.object(
                 coord_mod.dt_util,
                 "now",
@@ -1373,7 +1419,7 @@ class TestPricesCoordinator(unittest.TestCase):
             self.assertEqual(coord.update_interval, timedelta(minutes=15))
 
         # Boundary-crossing race: poll starts at 13:59:59, finishes at 14:00:02 -> returns 14:00 price!
-        api.get_spot_price.return_value = {
+        api.async_get_spot_price.return_value = {
             "data": {**today_payload, **tomorrow_payload}
         }
         now_calls = iter(
@@ -1393,8 +1439,8 @@ class TestPricesCoordinator(unittest.TestCase):
         )
         self.assertIsNone(rolled_dec1.current_month)
 
-        api.get_spot_price.return_value = None
-        api.get_monthly_cost.return_value = None
+        api.async_get_spot_price.return_value = None
+        api.async_get_monthly_cost.return_value = None
         with patch.object(
             coord_mod.dt_util,
             "now",
@@ -1408,10 +1454,10 @@ class TestPricesCoordinator(unittest.TestCase):
 
         # Month-boundary crossing during HTTP I/O (Nov 30 23:59:59 -> Dec 1 00:00:02) clears Nov current_month
         cross_coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
-        api.get_spot_price.return_value = {
+        api.async_get_spot_price.return_value = {
             "data": {**today_payload, **tomorrow_payload}
         }
-        api.get_monthly_cost.return_value = {"0": {"cost": 30000000}}
+        api.async_get_monthly_cost.return_value = {"0": {"cost": 30000000}}
         cross_now = iter(
             [
                 datetime(2026, 11, 30, 23, 59, 59, tzinfo=STOCKHOLM),

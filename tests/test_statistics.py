@@ -6,7 +6,7 @@ import asyncio
 from datetime import UTC, date, datetime, timedelta
 import importlib
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 try:
     from tests.common import STOCKHOLM, install_ha_stubs
@@ -519,6 +519,9 @@ class TestStatisticsCoordinator(unittest.TestCase):
     def test_initial_chunked_backfill_yesterday_total_and_up_to_date_skip(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_hourly_usage = AsyncMock()
+        api.async_get_hourly_cost = AsyncMock()
 
         requested_chunks: list[tuple[date, date]] = []
 
@@ -537,8 +540,8 @@ class TestStatisticsCoordinator(unittest.TestCase):
                 }
             return {}
 
-        api.get_hourly_usage.side_effect = fake_get_hourly_usage
-        api.get_hourly_cost.return_value = {}
+        api.async_get_hourly_usage.side_effect = fake_get_hourly_usage
+        api.async_get_hourly_cost.return_value = {}
 
         coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass,
@@ -578,7 +581,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
 
         # Fresh coordinator (simulating HA restart) when already caught up:
         # skips API call AND falls back to recorder statistics_during_period for yesterday!
-        api.get_hourly_usage.reset_mock()
+        api.async_get_hourly_usage.reset_mock()
         add_mock.reset_mock()
         last_ts = rows[-1]["start"].timestamp()
 
@@ -622,7 +625,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
         ):
             restarted_data = asyncio.run(fresh_coord.async_refresh())
 
-        api.get_hourly_usage.assert_not_called()
+        api.async_get_hourly_usage.assert_not_called()
         add_mock.assert_not_called()
         self.assertEqual(period_mock.call_count, 2)  # hour(usage), day(yesterday)
         self.assertEqual(restarted_data.yesterday_usage_kwh, 33.094)
@@ -631,6 +634,9 @@ class TestStatisticsCoordinator(unittest.TestCase):
     def test_reconciles_delayed_missing_hour_when_latest_hour_is_caught_up(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_hourly_usage = AsyncMock()
+        api.async_get_hourly_cost = AsyncMock()
 
         # Scenario: 2026-12-07 14:30 CET. Yesterday 07:00-08:00 CET was missing until now,
         # while 08:00 CET onward and today's completed hours (up to 13:00 CET) are already in LTS.
@@ -666,8 +672,8 @@ class TestStatisticsCoordinator(unittest.TestCase):
             idx += 1
             cur_local = (cur_utc + timedelta(hours=1)).astimezone(STOCKHOLM)
 
-        api.get_hourly_usage.return_value = api_usage_data
-        api.get_hourly_cost.return_value = api_cost_data
+        api.async_get_hourly_usage.return_value = api_usage_data
+        api.async_get_hourly_cost.return_value = api_cost_data
 
         consumption_id = "greenely_energy:196202_electricity_consumption"
         cost_id = "greenely_energy:196202_electricity_cost"
@@ -706,8 +712,8 @@ class TestStatisticsCoordinator(unittest.TestCase):
             data = asyncio.run(coord.async_refresh())
 
         # Gap detected -> did NOT skip despite last_start_ts already being 13:00 CET
-        api.get_hourly_usage.assert_called_once()
-        api.get_hourly_cost.assert_called_once()
+        api.async_get_hourly_usage.assert_called_once()
+        api.async_get_hourly_cost.assert_called_once()
         self.assertEqual(add_mock.call_count, 2)
 
         usage_written = add_mock.call_args_list[0].args[2]
@@ -734,6 +740,9 @@ class TestStatisticsCoordinator(unittest.TestCase):
     def test_reconciles_revised_hour_and_appends_new_hour_in_7_day_window(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_hourly_usage = AsyncMock()
+        api.async_get_hourly_cost = AsyncMock()
 
         # 2026-12-07 14:30 CET; LTS stored continuously up to 12:00 CET (13:00 CET is new)
         fixed_now = datetime(2026, 12, 7, 14, 30, tzinfo=STOCKHOLM)
@@ -764,8 +773,8 @@ class TestStatisticsCoordinator(unittest.TestCase):
             requested_ranges.append((start, end))
             return api_usage_data
 
-        api.get_hourly_usage.side_effect = fake_get_usage
-        api.get_hourly_cost.return_value = {}
+        api.async_get_hourly_usage.side_effect = fake_get_usage
+        api.async_get_hourly_cost.return_value = {}
 
         consumption_id = "greenely_energy:42_electricity_consumption"
         cost_id = "greenely_energy:42_electricity_cost"
@@ -812,6 +821,9 @@ class TestStatisticsCoordinator(unittest.TestCase):
     ) -> None:
         hass = HomeAssistant()
         api = MagicMock()
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_hourly_usage = AsyncMock()
+        api.async_get_hourly_cost = AsyncMock()
 
         fixed_now = datetime(2026, 12, 7, 14, 30, tzinfo=STOCKHOLM)
         last_stored_utc = datetime(2026, 12, 7, 11, 0, tzinfo=UTC)
@@ -826,8 +838,8 @@ class TestStatisticsCoordinator(unittest.TestCase):
                 "1": {"localtime": "2026-12-07 13:00", "usage": 1500},
             }
 
-        api.get_hourly_usage.side_effect = fake_get_usage
-        api.get_hourly_cost.return_value = {}
+        api.async_get_hourly_usage.side_effect = fake_get_usage
+        api.async_get_hourly_cost.return_value = {}
 
         consumption_id = "greenely_energy:42_electricity_consumption"
         coord = coord_mod.GreenelyStatisticsCoordinator(
@@ -864,7 +876,10 @@ class TestStatisticsCoordinator(unittest.TestCase):
     def test_failed_chunk_raises_update_failed_without_partial_write(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.get_hourly_usage.side_effect = [
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_hourly_usage = AsyncMock()
+        api.async_get_hourly_cost = AsyncMock()
+        api.async_get_hourly_usage.side_effect = [
             {"0": {"localtime": "2026-01-01 00:00", "usage": 500}},
             None,
         ]
@@ -892,10 +907,13 @@ class TestStatisticsCoordinator(unittest.TestCase):
     def test_consumption_and_cost_synced_together(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.get_hourly_usage.return_value = {
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_hourly_usage = AsyncMock()
+        api.async_get_hourly_cost = AsyncMock()
+        api.async_get_hourly_usage.return_value = {
             "0": {"localtime": "2026-11-27 12:00", "usage": 1500}
         }
-        api.get_hourly_cost.return_value = {
+        api.async_get_hourly_cost.return_value = {
             "0": {"localtime": "2026-11-27 12:00", "cost": 225000}
         }
 
@@ -931,10 +949,13 @@ class TestStatisticsCoordinator(unittest.TestCase):
     def test_cost_fetch_failure_does_not_break_consumption_sync(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.get_hourly_usage.return_value = {
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_hourly_usage = AsyncMock()
+        api.async_get_hourly_cost = AsyncMock()
+        api.async_get_hourly_usage.return_value = {
             "0": {"localtime": "2026-11-27 12:00", "usage": 1500}
         }
-        api.get_hourly_cost.return_value = None
+        api.async_get_hourly_cost.return_value = None
 
         coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass,
@@ -962,10 +983,13 @@ class TestStatisticsCoordinator(unittest.TestCase):
     def test_cost_fetch_failure_logs_once_until_recovery(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.get_hourly_usage.return_value = {
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_hourly_usage = AsyncMock()
+        api.async_get_hourly_cost = AsyncMock()
+        api.async_get_hourly_usage.return_value = {
             "0": {"localtime": "2026-11-27 12:00", "usage": 1500}
         }
-        api.get_hourly_cost.return_value = None
+        api.async_get_hourly_cost.return_value = None
 
         coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass,
@@ -999,7 +1023,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
             asyncio.run(coord.async_refresh())
 
         # Recovery logs once at INFO
-        api.get_hourly_cost.return_value = {
+        api.async_get_hourly_cost.return_value = {
             "0": {"localtime": "2026-11-27 12:00", "cost": 225000}
         }
         with (
@@ -1018,7 +1042,10 @@ class TestStatisticsCoordinator(unittest.TestCase):
     def test_auth_error_raises_config_entry_auth_failed(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.get_hourly_usage.side_effect = api_mod.GreenelyAuthError("rejected")
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_hourly_usage = AsyncMock()
+        api.async_get_hourly_cost = AsyncMock()
+        api.async_get_hourly_usage.side_effect = api_mod.GreenelyAuthError("rejected")
         coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass,
             api=api,
@@ -1032,9 +1059,9 @@ class TestStatisticsCoordinator(unittest.TestCase):
             asyncio.run(coord._async_update_data())
 
         # Auth error surfaced during get_hourly_cost must also trigger ConfigEntryAuthFailed
-        api.get_hourly_usage.side_effect = None
-        api.get_hourly_usage.return_value = {}
-        api.get_hourly_cost.side_effect = api_mod.GreenelyAuthError("rejected")
+        api.async_get_hourly_usage.side_effect = None
+        api.async_get_hourly_usage.return_value = {}
+        api.async_get_hourly_cost.side_effect = api_mod.GreenelyAuthError("rejected")
         with (
             patch.object(coord_mod, "get_last_statistics", return_value={}),
             self.assertRaises(ConfigEntryAuthFailed),
@@ -1044,7 +1071,10 @@ class TestStatisticsCoordinator(unittest.TestCase):
     def test_connection_error_raises_update_failed(self) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.get_hourly_usage.side_effect = api_mod.GreenelyConnectionError("timeout")
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_hourly_usage = AsyncMock()
+        api.async_get_hourly_cost = AsyncMock()
+        api.async_get_hourly_usage.side_effect = api_mod.GreenelyConnectionError("timeout")
         coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass,
             api=api,
@@ -1082,6 +1112,9 @@ class TestStatisticsCoordinator(unittest.TestCase):
             datetime(2026, 12, 9, 15, 0, tzinfo=STOCKHOLM),
         )
         api = MagicMock()
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_hourly_usage = AsyncMock()
+        api.async_get_hourly_cost = AsyncMock()
         coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass, api=api, facility_id=facility_id, backfill_days=7
         )
@@ -1114,11 +1147,11 @@ class TestStatisticsCoordinator(unittest.TestCase):
             datetime(2026, 12, 8, 0, 0, tzinfo=STOCKHOLM),
             datetime(2026, 12, 9, 14, 0, tzinfo=STOCKHOLM),
         )
-        api.get_hourly_usage.return_value = {
+        api.async_get_hourly_usage.return_value = {
             "0": {"localtime": "2026-12-09 14:00", "usage": 1000},
             "1": {"localtime": "2026-12-09 15:00", "usage": None},
         }
-        api.get_hourly_cost.return_value = {
+        api.async_get_hourly_cost.return_value = {
             "0": {"localtime": "2026-12-09 14:00", "cost": 100000},
             "1": {"localtime": "2026-12-09 15:00", "cost": 100000, "is_complete": False},
         }
@@ -1148,11 +1181,11 @@ class TestStatisticsCoordinator(unittest.TestCase):
 
         # 3a. Follow-up poll at 16:35 when 15:00 arrives -> 17:15 + jitter
         now_1635 = datetime(2026, 12, 9, 16, 35, 0, tzinfo=STOCKHOLM)
-        api.get_hourly_usage.return_value = {
+        api.async_get_hourly_usage.return_value = {
             "0": {"localtime": "2026-12-09 14:00", "usage": 1000},
             "1": {"localtime": "2026-12-09 15:00", "usage": 1200},
         }
-        api.get_hourly_cost.return_value = {
+        api.async_get_hourly_cost.return_value = {
             "0": {"localtime": "2026-12-09 14:00", "cost": 100000},
             "1": {"localtime": "2026-12-09 15:00", "cost": 120000},
         }
@@ -1181,10 +1214,10 @@ class TestStatisticsCoordinator(unittest.TestCase):
         self.assertEqual(coord.update_interval, timedelta(minutes=40, seconds=jitter))
 
         # 3b. Follow-up poll at 16:35 when 15:00 is STILL missing -> 17:15 + jitter (no second retry)
-        api.get_hourly_usage.return_value = {
+        api.async_get_hourly_usage.return_value = {
             "0": {"localtime": "2026-12-09 14:00", "usage": 1000},
         }
-        api.get_hourly_cost.return_value = {
+        api.async_get_hourly_cost.return_value = {
             "0": {"localtime": "2026-12-09 14:00", "cost": 100000},
         }
         with (
@@ -1242,8 +1275,8 @@ class TestStatisticsCoordinator(unittest.TestCase):
             datetime(2026, 12, 8, 0, 0, tzinfo=STOCKHOLM),
             datetime(2026, 12, 8, 23, 0, tzinfo=STOCKHOLM),
         )
-        api.get_hourly_usage.return_value = {}
-        api.get_hourly_cost.return_value = {}
+        api.async_get_hourly_usage.return_value = {}
+        api.async_get_hourly_cost.return_value = {}
         with (
             patch.object(coord_mod.dt_util, "now", return_value=now_1615),
             patch.object(
@@ -1269,8 +1302,8 @@ class TestStatisticsCoordinator(unittest.TestCase):
         self.assertEqual(coord.update_interval, timedelta(hours=1, seconds=jitter))
 
         # 6a. Consumption caught up (15:00) while cost is 1h behind (14:00) -> 16:35 + jitter
-        api.get_hourly_usage.reset_mock()
-        api.get_hourly_cost.return_value = {
+        api.async_get_hourly_usage.reset_mock()
+        api.async_get_hourly_cost.return_value = {
             "0": {"localtime": "2026-12-09 14:00", "cost": 100000},
         }
         with (
@@ -1295,11 +1328,11 @@ class TestStatisticsCoordinator(unittest.TestCase):
             patch.object(coord_mod, "async_add_external_statistics"),
         ):
             asyncio.run(coord.async_refresh())
-        api.get_hourly_usage.assert_not_called()
+        api.async_get_hourly_usage.assert_not_called()
         self.assertEqual(coord.update_interval, timedelta(minutes=20, seconds=jitter))
 
         # 6b. Consumption caught up while cost fetch fails -> 17:15 + jitter (no retry)
-        api.get_hourly_cost.return_value = None
+        api.async_get_hourly_cost.return_value = None
         with (
             patch.object(coord_mod.dt_util, "now", return_value=now_1615),
             patch.object(
@@ -1325,10 +1358,10 @@ class TestStatisticsCoordinator(unittest.TestCase):
         self.assertEqual(coord.update_interval, timedelta(hours=1, seconds=jitter))
 
         # 7a. Initial backfill ending at 14:00 (two_hours_ago_utc) -> 16:35 + jitter
-        api.get_hourly_usage.return_value = {
+        api.async_get_hourly_usage.return_value = {
             "0": {"localtime": "2026-12-09 14:00", "usage": 1000},
         }
-        api.get_hourly_cost.return_value = {}
+        api.async_get_hourly_cost.return_value = {}
         with (
             patch.object(coord_mod.dt_util, "now", return_value=now_1615),
             patch.object(coord_mod, "get_last_statistics", return_value={}),
@@ -1341,8 +1374,8 @@ class TestStatisticsCoordinator(unittest.TestCase):
         empty_coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass, api=api, facility_id=facility_id, backfill_days=7
         )
-        api.get_hourly_usage.return_value = {}
-        api.get_hourly_cost.return_value = {}
+        api.async_get_hourly_usage.return_value = {}
+        api.async_get_hourly_cost.return_value = {}
         with (
             patch.object(coord_mod.dt_util, "now", return_value=now_1615),
             patch.object(coord_mod, "get_last_statistics", return_value={}),
@@ -1358,6 +1391,9 @@ class TestStatisticsCoordinator(unittest.TestCase):
         facility_id = "42"
         jitter = stats_mod.compute_poll_jitter_seconds(facility_id)
         api = MagicMock()
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_hourly_usage = AsyncMock()
+        api.async_get_hourly_cost = AsyncMock()
         coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass, api=api, facility_id=facility_id, backfill_days=7
         )
@@ -1365,7 +1401,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
         # Simulate a shortened interval (e.g. 5m gap before :15) followed by an outage at 16:15
         coord.update_interval = timedelta(minutes=5)
         now_1615 = datetime(2026, 12, 9, 16, 15, 0, tzinfo=STOCKHOLM)
-        api.get_hourly_usage.side_effect = api_mod.GreenelyConnectionError("503")
+        api.async_get_hourly_usage.side_effect = api_mod.GreenelyConnectionError("503")
         with (
             patch.object(coord_mod.dt_util, "now", return_value=now_1615),
             patch.object(coord_mod, "get_last_statistics", return_value={}),
@@ -1376,8 +1412,8 @@ class TestStatisticsCoordinator(unittest.TestCase):
 
         # Consumption fetch returning None (UpdateFailed) also resets to next-hour :15 + jitter
         coord.update_interval = timedelta(minutes=5)
-        api.get_hourly_usage.side_effect = None
-        api.get_hourly_usage.return_value = None
+        api.async_get_hourly_usage.side_effect = None
+        api.async_get_hourly_usage.return_value = None
         with (
             patch.object(coord_mod.dt_util, "now", return_value=now_1615),
             patch.object(coord_mod, "get_last_statistics", return_value={}),
@@ -1391,14 +1427,17 @@ class TestStatisticsCoordinator(unittest.TestCase):
     ) -> None:
         hass = HomeAssistant()
         api = MagicMock()
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_hourly_usage = AsyncMock()
+        api.async_get_hourly_cost = AsyncMock()
         cost_ranges: list[tuple[date, date]] = []
 
         def fake_get_cost(start: date, end: date):
             cost_ranges.append((start, end))
             return {}
 
-        api.get_hourly_usage.return_value = {}
-        api.get_hourly_cost.side_effect = fake_get_cost
+        api.async_get_hourly_usage.return_value = {}
+        api.async_get_hourly_cost.side_effect = fake_get_cost
 
         coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass, api=api, facility_id="42", backfill_days=365
@@ -1436,7 +1475,12 @@ class TestStatisticsCoordinator(unittest.TestCase):
         # Transient failure on first cost backfill does NOT skip full backfill on recovery,
         # and does not repeat the INFO backfill log on retry
         retry_api = MagicMock()
-        retry_api.get_hourly_usage.return_value = {}
+        retry_api.async_get_hourly_usage = AsyncMock()
+        retry_api.async_get_hourly_cost = AsyncMock()
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_hourly_usage = AsyncMock()
+        api.async_get_hourly_cost = AsyncMock()
+        retry_api.async_get_hourly_usage.return_value = {}
         retry_cost_ranges: list[tuple[date, date]] = []
         fail_first_cost_call = True
 
@@ -1448,7 +1492,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
                 return None
             return {}
 
-        retry_api.get_hourly_cost.side_effect = failing_then_ok_cost
+        retry_api.async_get_hourly_cost.side_effect = failing_then_ok_cost
         retry_coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass, api=retry_api, facility_id="43", backfill_days=365
         )
@@ -1560,11 +1604,14 @@ class TestStatisticsCoordinator(unittest.TestCase):
     ) -> None:
         hass = HomeAssistant()
         api = MagicMock()
-        api.get_hourly_usage.return_value = {
+        api.async_ensure_auth = AsyncMock()
+        api.async_get_hourly_usage = AsyncMock()
+        api.async_get_hourly_cost = AsyncMock()
+        api.async_get_hourly_usage.return_value = {
             "0": {"localtime": "2026-11-27 22:00", "usage": 1000},
             "1": {"localtime": "2026-11-27 23:00", "usage": 2000},
         }
-        api.get_hourly_cost.return_value = {}
+        api.async_get_hourly_cost.return_value = {}
         coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass, api=api, facility_id="99", backfill_days=365
         )
@@ -1582,7 +1629,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
 
         # Poll 2 runs before recorder has committed Poll 1 (get_last_statistics still {}):
         # MUST NOT queue a second 7-day backfill resetting sums to 0.0!
-        api.get_hourly_usage.reset_mock()
+        api.async_get_hourly_usage.reset_mock()
         add_mock.reset_mock()
         with (
             patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
@@ -1590,7 +1637,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
             patch.object(coord_mod, "async_add_external_statistics", add_mock),
         ):
             asyncio.run(coord.async_refresh())
-        api.get_hourly_usage.assert_not_called()
+        api.async_get_hourly_usage.assert_not_called()
         add_mock.assert_not_called()
 
         # Once recorder commits (get_last_statistics returns last row), pending state clears
@@ -1619,7 +1666,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
             data = asyncio.run(coord.async_refresh())
         self.assertEqual(data.yesterday_usage_kwh, 3.0)
         # Up-to-date refresh must not call ensure_auth eagerly
-        api.ensure_auth.assert_not_called()
+        api.async_ensure_auth.assert_not_called()
 
 
 if __name__ == "__main__":

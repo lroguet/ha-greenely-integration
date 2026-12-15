@@ -1,8 +1,9 @@
 {
     "config": {
         "abort": {
-            "already_configured": "Enheten är redan konfigurerad",
+            "already_configured": "Anläggningen är redan konfigurerad",
             "reauth_successful": "Återautentiseringen lyckades",
+            "reconfigure_successful": "Omkonfigureringen lyckades",
             "wrong_account": "Det inloggade Greenely-kontot har inte åtkomst till den konfigurerade anläggningen"
         },
         "error": {
@@ -31,8 +32,20 @@
                     "email": "E-postadressen för ditt Greenely-konto.",
                     "password": "Det uppdaterade lösenordet för ditt Greenely-konto."
                 },
-                "description": "Dina inloggningsuppgifter för Greenely är inte längre giltiga. Logga in igen för att fortsätta importera eldata.",
+                "description": "Dina inloggningsuppgifter för Greenely ({email}, anläggning {facility_id}) är inte längre giltiga. Logga in igen för att fortsätta importera eldata.",
                 "title": "Återautentisera Greenely Energy"
+            },
+            "reconfigure": {
+                "data": {
+                    "email": "E-post",
+                    "password": "Lösenord"
+                },
+                "data_description": {
+                    "email": "E-postadressen för ditt Greenely-konto.",
+                    "password": "Det uppdaterade lösenordet för ditt Greenely-konto."
+                },
+                "description": "Uppdatera dina inloggningsuppgifter för Greenely ({email}, anläggning {facility_id}).",
+                "title": "Omkonfigurera Greenely Energy"
             },
             "user": {
                 "data": {
@@ -58,10 +71,32 @@
                     "normal": "Normalt",
                     "very_cheap": "Mycket billigt",
                     "very_expensive": "Mycket dyrt"
+                },
+                "state_attributes": {
+                    "price_ratio": {
+                        "name": "Priskvot"
+                    },
+                    "reference_average": {
+                        "name": "Dagsmedelvärde"
+                    }
                 }
             },
             "prices": {
-                "name": "Elpriser"
+                "name": "Elpriser",
+                "state_attributes": {
+                    "current_day": {
+                        "name": "Dagens priser"
+                    },
+                    "current_month": {
+                        "name": "Månadens kostnad"
+                    },
+                    "next_day": {
+                        "name": "Morgondagens priser"
+                    },
+                    "previous_day": {
+                        "name": "Gårdagens priser"
+                    }
+                }
             },
             "quarter_hourly_price_level": {
                 "name": "Kvartsprisnivå",
@@ -71,22 +106,61 @@
                     "normal": "Normalt",
                     "very_cheap": "Mycket billigt",
                     "very_expensive": "Mycket dyrt"
+                },
+                "state_attributes": {
+                    "price_ratio": {
+                        "name": "Priskvot"
+                    },
+                    "reference_average": {
+                        "name": "Dagsmedelvärde"
+                    }
                 }
             },
             "quarter_hourly_prices": {
-                "name": "Kvartspriser"
+                "name": "Kvartspriser",
+                "state_attributes": {
+                    "current_day": {
+                        "name": "Dagens priser"
+                    },
+                    "current_month": {
+                        "name": "Månadens kostnad"
+                    },
+                    "next_day": {
+                        "name": "Morgondagens priser"
+                    },
+                    "previous_day": {
+                        "name": "Gårdagens priser"
+                    }
+                }
             },
             "yesterday_usage": {
-                "name": "Gårdagens förbrukning"
+                "name": "Gårdagens förbrukning",
+                "state_attributes": {
+                    "date": {
+                        "name": "Datum"
+                    }
+                }
             }
         }
     },
     "exceptions": {
+        "auth_failed": {
+            "message": "Ogiltiga inloggningsuppgifter för Greenely; återautentisera."
+        },
+        "cannot_connect": {
+            "message": "Det gick inte att ansluta till Greenelys API: {error}"
+        },
         "config_entry_ambiguous": {
             "message": "Flera Greenely Energy-konfigurationer har elpriser aktiverade; ange en config_entry."
         },
         "config_entry_not_found": {
             "message": "Greenely Energy-konfigurationen {entry_id} hittades inte eller är inte laddad."
+        },
+        "facility_lookup_failed": {
+            "message": "Det gick inte att hämta anläggnings-ID från Greenely."
+        },
+        "hourly_data_fetch_failed": {
+            "message": "Det gick inte att hämta timdata från Greenely för {start_date} till {end_date}."
         },
         "invalid_day": {
             "message": "Ogiltigt dagfilter {day}. Välj previous_day, current_day, next_day eller all."
@@ -99,6 +173,9 @@
         },
         "prices_unavailable": {
             "message": "Spotprisdata är inte tillgänglig ännu för denna Greenely Energy-konfiguration."
+        },
+        "spot_prices_fetch_failed": {
+            "message": "Det gick inte att hämta spotprisdata från Greenely."
         }
     },
     "options": {
@@ -106,12 +183,12 @@
             "init": {
                 "data": {
                     "energy_statistics": "Statistik för energidashboard",
-                    "prices": "Prissensor",
+                    "prices": "Spotpriser",
                     "statistics_backfill_days": "Historikdagar för statistik"
                 },
                 "data_description": {
                     "energy_statistics": "Importera timförbrukning och kostnad till Home Assistants långtidsstatistik och aktivera sensorn för gårdagens förbrukning.",
-                    "prices": "Skapa sensorer för timvisa och kvartsvisa elpriser samt relativ prisnivå.",
+                    "prices": "Aktivera tim- och kvartsvisa spotprissensorer, prisnivåsensorer och åtgärden get_prices.",
                     "statistics_backfill_days": "Antal dagar av timhistorik att importera vid första installationen (1–3650)."
                 },
                 "title": "Greenely Energy-inställningar"

@@ -18,7 +18,11 @@ from homeassistant.components.recorder.models import (
 from homeassistant.const import UnitOfEnergy
 from homeassistant.util.unit_conversion import EnergyConverter
 
-from .const import DOMAIN
+from .const import (
+    COST_SCALE_DIVISOR as COST_SCALE_DIVISOR,
+    DEFAULT_CURRENCY as DEFAULT_CURRENCY,
+    DOMAIN,
+)
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -33,8 +37,6 @@ STATISTIC_VALUE_TOLERANCE = 5e-6
 CONSUMPTION_STATISTIC_SUFFIX = "electricity_consumption"
 COST_STATISTIC_SUFFIX = "electricity_cost"
 ENERGY_SCALE_DIVISOR = 1000.0
-COST_SCALE_DIVISOR = 100000.0
-DEFAULT_CURRENCY = "SEK"
 
 
 @dataclass

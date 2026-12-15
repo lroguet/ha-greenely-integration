@@ -8,7 +8,8 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
 from homeassistant.core import HomeAssistant
 from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
-from homeassistant.helpers import config_validation as cv
+from homeassistant.helpers import config_validation as cv, entity_registry as er
+from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.helpers.typing import ConfigType
 
 from .api import GreenelyApi, GreenelyAuthError, GreenelyConnectionError
@@ -24,6 +25,14 @@ from .coordinator import GreenelyPricesCoordinator, GreenelyStatisticsCoordinato
 from .services import async_setup_services
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
+
+STATISTICS_SENSOR_KEYS: tuple[str, ...] = ("yesterday_usage",)
+PRICES_SENSOR_KEYS: tuple[str, ...] = (
+    "prices",
+    "price_level",
+    "quarter_hourly_prices",
+    "quarter_hourly_price_level",
+)
 
 
 type GreenelyConfigEntry = ConfigEntry[GreenelyData]
@@ -42,6 +51,35 @@ class GreenelyData:
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
 
 
+def _async_cleanup_disabled_entities(
+    hass: HomeAssistant,
+    entry: GreenelyConfigEntry,
+    facility_id: str,
+    *,
+    statistics_enabled: bool,
+    prices_enabled: bool,
+) -> None:
+    """Remove orphaned entity registry entries for disabled feature groups."""
+    disabled_unique_ids: set[str] = set()
+    if not statistics_enabled:
+        disabled_unique_ids.update(
+            f"{facility_id}_{key}" for key in STATISTICS_SENSOR_KEYS
+        )
+    if not prices_enabled:
+        disabled_unique_ids.update(
+            f"{facility_id}_{key}" for key in PRICES_SENSOR_KEYS
+        )
+    if not disabled_unique_ids:
+        return
+
+    entity_registry = er.async_get(hass)
+    for entity_entry in er.async_entries_for_config_entry(
+        entity_registry, entry.entry_id
+    ):
+        if entity_entry.unique_id in disabled_unique_ids:
+            entity_registry.async_remove(entity_entry.entity_id)
+
+
 async def async_setup(hass: HomeAssistant, config: ConfigType) -> bool:
     """Set up the Greenely Energy integration."""
     async_setup_services(hass)
@@ -53,7 +91,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
     email = entry.data[CONF_EMAIL]
     password = entry.data[CONF_PASSWORD]
 
-    api = GreenelyApi(email, password)
+    api = GreenelyApi(email, password, get_async_client(hass))
 
     configured_facility_id = entry.data.get(GREENELY_FACILITY_ID)
     if configured_facility_id is None:
@@ -65,29 +103,38 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
         api.set_facility_id(configured_facility_id)
 
     try:
-        await hass.async_add_executor_job(api.ensure_auth)
+        await api.async_ensure_auth()
         if has_configured_facility:
             facility_id = str(configured_facility_id).strip()
         else:
-            fetched_facility_id = await hass.async_add_executor_job(
-                api.get_facility_id
-            )
+            fetched_facility_id = await api.async_get_facility_id()
             if not fetched_facility_id:
-                raise ConfigEntryNotReady("Unable to fetch Greenely facility ID")
+                raise ConfigEntryNotReady(
+                    translation_domain=DOMAIN,
+                    translation_key="facility_lookup_failed",
+                )
             facility_id = str(fetched_facility_id)
     except GreenelyAuthError as err:
         raise ConfigEntryAuthFailed(
-            "Invalid Greenely credentials; please reauthenticate"
+            translation_domain=DOMAIN,
+            translation_key="auth_failed",
         ) from err
     except GreenelyConnectionError as err:
         raise ConfigEntryNotReady(
-            f"Unable to connect to Greenely API: {err}"
+            translation_domain=DOMAIN,
+            translation_key="cannot_connect",
+            translation_placeholders={"error": str(err)},
         ) from err
 
     api.set_facility_id(facility_id)
 
+    statistics_enabled = bool(entry.options.get(GREENELY_ENERGY_STATISTICS, True))
+    prices_enabled = bool(
+        entry.options.get(GREENELY_PRICES, entry.data.get(GREENELY_PRICES, True))
+    )
+
     statistics_coordinator: GreenelyStatisticsCoordinator | None = None
-    if entry.options.get(GREENELY_ENERGY_STATISTICS, True):
+    if statistics_enabled:
         statistics_coordinator = GreenelyStatisticsCoordinator(
             hass=hass,
             api=api,
@@ -101,7 +148,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
         await statistics_coordinator.async_config_entry_first_refresh()
 
     prices_coordinator: GreenelyPricesCoordinator | None = None
-    if entry.options.get(GREENELY_PRICES, entry.data.get(GREENELY_PRICES, True)):
+    if prices_enabled:
         prices_coordinator = GreenelyPricesCoordinator(
             hass=hass,
             api=api,
@@ -126,6 +173,14 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
         entry.async_on_unload(
             prices_coordinator.async_register_price_boundary_listener()
         )
+
+    _async_cleanup_disabled_entities(
+        hass,
+        entry,
+        facility_id,
+        statistics_enabled=statistics_enabled,
+        prices_enabled=prices_enabled,
+    )
 
     entry.runtime_data = GreenelyData(
         api=api,

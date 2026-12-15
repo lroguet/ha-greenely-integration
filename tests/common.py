@@ -29,9 +29,17 @@ def install_ha_stubs() -> None:
         class Codes:
             ok = 200
 
+        class AsyncClient:
+            async def get(self, *args, **kwargs):
+                raise NotImplementedError
+
+            async def post(self, *args, **kwargs):
+                raise NotImplementedError
+
         httpx_mod.HTTPError = HTTPError  # type: ignore[attr-defined]
         httpx_mod.codes = Codes  # type: ignore[attr-defined]
         httpx_mod.Response = object  # type: ignore[attr-defined]
+        httpx_mod.AsyncClient = AsyncClient  # type: ignore[attr-defined]
         httpx_mod.get = MagicMock()  # type: ignore[attr-defined]
         httpx_mod.post = MagicMock()  # type: ignore[attr-defined]
         sys.modules["httpx"] = httpx_mod
@@ -47,10 +55,31 @@ def install_ha_stubs() -> None:
 
     _pkg("homeassistant")
     _pkg("homeassistant.components")
+    _pkg("homeassistant.components.diagnostics")
     _pkg("homeassistant.components.recorder")
     _pkg("homeassistant.components.sensor")
     _pkg("homeassistant.helpers")
     _pkg("homeassistant.util")
+
+    # homeassistant.components.diagnostics
+    diag_mod = sys.modules["homeassistant.components.diagnostics"]
+    diag_mod.REDACTED = "**REDACTED**"  # type: ignore[attr-defined]
+
+    def async_redact_data(data, to_redact):
+        if isinstance(data, dict):
+            return {
+                key: (
+                    diag_mod.REDACTED
+                    if key in to_redact
+                    else async_redact_data(value, to_redact)
+                )
+                for key, value in data.items()
+            }
+        if isinstance(data, list):
+            return [async_redact_data(item, to_redact) for item in data]
+        return data
+
+    diag_mod.async_redact_data = async_redact_data  # type: ignore[attr-defined]
 
     # homeassistant.const
     const_mod = types.ModuleType("homeassistant.const")
@@ -189,6 +218,7 @@ def install_ha_stubs() -> None:
             self.hass = None
             self.unique_id = None
             self._reauth_entry = None
+            self._reconfigure_entry = None
             self._configured_unique_ids: set[str] = set()
 
         async def async_set_unique_id(self, unique_id):
@@ -208,6 +238,27 @@ def install_ha_stubs() -> None:
         def _get_reauth_entry(self):
             return self._reauth_entry
 
+        def _get_reconfigure_entry(self):
+            return self._reconfigure_entry
+
+        def add_suggested_values_to_schema(self, data_schema, suggested_values):
+            if not suggested_values:
+                return data_schema
+            vol_mod = sys.modules["voluptuous"]
+            updated = {}
+            for marker, validator in data_schema.items():
+                key = getattr(marker, "schema", marker)
+                if key in suggested_values and suggested_values[key] is not None:
+                    new_marker = vol_mod.Required(
+                        key,
+                        default=getattr(marker, "default", None),
+                        description={"suggested_value": suggested_values[key]},
+                    )
+                    updated[new_marker] = validator
+                else:
+                    updated[marker] = validator
+            return updated
+
         def async_abort(self, *, reason):
             return {"type": "abort", "reason": reason}
 
@@ -223,12 +274,20 @@ def install_ha_stubs() -> None:
                 "data_updates": data_updates,
             }
 
-        def async_show_form(self, *, step_id, data_schema, errors=None):
+        def async_show_form(
+            self,
+            *,
+            step_id,
+            data_schema,
+            errors=None,
+            description_placeholders=None,
+        ):
             return {
                 "type": "form",
                 "step_id": step_id,
                 "data_schema": data_schema,
                 "errors": errors or {},
+                "description_placeholders": description_placeholders or {},
             }
 
         def async_create_entry(self, *, title, data, options=None):
@@ -345,7 +404,7 @@ def install_ha_stubs() -> None:
     # homeassistant.helpers.update_coordinator
     uc_coord = types.ModuleType("homeassistant.helpers.update_coordinator")
 
-    class UpdateFailed(Exception):
+    class UpdateFailed(HomeAssistantError):
         pass
 
     class DataUpdateCoordinator:
@@ -429,7 +488,21 @@ def install_ha_stubs() -> None:
         TOTAL = "total"
         TOTAL_INCREASING = "total_increasing"
 
+    from dataclasses import dataclass
+
+    @dataclass(frozen=True, kw_only=True)
+    class SensorEntityDescription:
+        key: str
+        translation_key: str | None = None
+        device_class: str | None = None
+        native_unit_of_measurement: str | None = None
+        state_class: str | None = None
+        options: list[str] | None = None
+        suggested_display_precision: int | None = None
+        entity_registry_enabled_default: bool = True
+
     class SensorEntity:
+        entity_description: SensorEntityDescription | None = None
         _attr_name = None
         _attr_has_entity_name = False
         _attr_translation_key = None
@@ -439,6 +512,7 @@ def install_ha_stubs() -> None:
         _attr_native_unit_of_measurement = None
         _attr_options = None
         _attr_state_class = None
+        _attr_suggested_display_precision = None
         _attr_native_value = None
         _attr_device_info = None
         _attr_entity_registry_enabled_default = True
@@ -446,6 +520,8 @@ def install_ha_stubs() -> None:
 
         @property
         def entity_registry_enabled_default(self):
+            if self.entity_description is not None:
+                return self.entity_description.entity_registry_enabled_default
             return self._attr_entity_registry_enabled_default
 
         @property
@@ -458,7 +534,11 @@ def install_ha_stubs() -> None:
 
         @property
         def translation_key(self):
-            return self._attr_translation_key
+            if self._attr_translation_key is not None:
+                return self._attr_translation_key
+            if self.entity_description is not None:
+                return self.entity_description.translation_key
+            return None
 
         @property
         def native_value(self):
@@ -466,19 +546,43 @@ def install_ha_stubs() -> None:
 
         @property
         def state_class(self):
-            return self._attr_state_class
+            if self._attr_state_class is not None:
+                return self._attr_state_class
+            if self.entity_description is not None:
+                return self.entity_description.state_class
+            return None
 
         @property
         def device_class(self):
-            return self._attr_device_class
+            if self._attr_device_class is not None:
+                return self._attr_device_class
+            if self.entity_description is not None:
+                return self.entity_description.device_class
+            return None
 
         @property
         def native_unit_of_measurement(self):
-            return self._attr_native_unit_of_measurement
+            if self._attr_native_unit_of_measurement is not None:
+                return self._attr_native_unit_of_measurement
+            if self.entity_description is not None:
+                return self.entity_description.native_unit_of_measurement
+            return None
 
         @property
         def options(self):
-            return self._attr_options
+            if self._attr_options is not None:
+                return self._attr_options
+            if self.entity_description is not None:
+                return self.entity_description.options
+            return None
+
+        @property
+        def suggested_display_precision(self):
+            if self._attr_suggested_display_precision is not None:
+                return self._attr_suggested_display_precision
+            if self.entity_description is not None:
+                return self.entity_description.suggested_display_precision
+            return None
 
         @property
         def unique_id(self):
@@ -487,6 +591,7 @@ def install_ha_stubs() -> None:
     sensor_mod.SensorDeviceClass = SensorDeviceClass  # type: ignore[attr-defined]
     sensor_mod.SensorStateClass = SensorStateClass  # type: ignore[attr-defined]
     sensor_mod.SensorEntity = SensorEntity  # type: ignore[attr-defined]
+    sensor_mod.SensorEntityDescription = SensorEntityDescription  # type: ignore[attr-defined]
 
     # homeassistant.helpers.device_registry & entity_platform & config_validation
     dr_mod = types.ModuleType("homeassistant.helpers.device_registry")
@@ -500,6 +605,49 @@ def install_ha_stubs() -> None:
     dr_mod.DeviceEntryType = DeviceEntryType  # type: ignore[attr-defined]
     dr_mod.DeviceInfo = DeviceInfo  # type: ignore[attr-defined]
     sys.modules["homeassistant.helpers.device_registry"] = dr_mod
+
+    er_mod = types.ModuleType("homeassistant.helpers.entity_registry")
+
+    class _FakeEntityRegistry:
+        def __init__(self) -> None:
+            self.entities: dict[str, object] = {}
+            self.removed: list[str] = []
+
+        def async_remove(self, entity_id: str) -> None:
+            self.removed.append(entity_id)
+            self.entities.pop(entity_id, None)
+
+    def _get_entity_registry(hass):
+        reg = getattr(hass, "_entity_registry", None)
+        if reg is None:
+            reg = _FakeEntityRegistry()
+            hass._entity_registry = reg
+        return reg
+
+    def _entries_for_config_entry(registry, config_entry_id: str) -> list:
+        return [
+            ent
+            for ent in list(registry.entities.values())
+            if getattr(ent, "config_entry_id", None) == config_entry_id
+        ]
+
+    er_mod.async_get = _get_entity_registry  # type: ignore[attr-defined]
+    er_mod.async_entries_for_config_entry = _entries_for_config_entry  # type: ignore[attr-defined]
+    sys.modules["homeassistant.helpers.entity_registry"] = er_mod
+    sys.modules["homeassistant.helpers"].entity_registry = er_mod  # type: ignore[attr-defined]
+
+    httpx_helper_mod = types.ModuleType("homeassistant.helpers.httpx_client")
+
+    def _get_async_client(hass, verify_ssl: bool = True):
+        client = getattr(hass, "_httpx_client", None)
+        if client is None:
+            client = MagicMock()
+            hass._httpx_client = client
+        return client
+
+    httpx_helper_mod.get_async_client = _get_async_client  # type: ignore[attr-defined]
+    sys.modules["homeassistant.helpers.httpx_client"] = httpx_helper_mod
+    sys.modules["homeassistant.helpers"].httpx_client = httpx_helper_mod  # type: ignore[attr-defined]
 
     ep_mod = types.ModuleType("homeassistant.helpers.entity_platform")
     ep_mod.AddEntitiesCallback = object  # type: ignore[attr-defined]
@@ -602,9 +750,10 @@ def install_ha_stubs() -> None:
         vol_mod = types.ModuleType("voluptuous")
 
         class _Marker:
-            def __init__(self, schema, default=None):
+            def __init__(self, schema, default=None, description=None):
                 self.schema = schema
                 self.default = default
+                self.description = description
 
             def __hash__(self):
                 return hash((self.schema, self.default))
@@ -616,8 +765,8 @@ def install_ha_stubs() -> None:
                 )
 
         vol_mod.Schema = lambda x: x  # type: ignore[attr-defined]
-        vol_mod.Required = lambda x, **kw: _Marker(x, kw.get("default"))  # type: ignore[attr-defined]
-        vol_mod.Optional = lambda x, **kw: _Marker(x, kw.get("default"))  # type: ignore[attr-defined]
+        vol_mod.Required = lambda x, **kw: _Marker(x, kw.get("default"), kw.get("description"))  # type: ignore[attr-defined]
+        vol_mod.Optional = lambda x, **kw: _Marker(x, kw.get("default"), kw.get("description"))  # type: ignore[attr-defined]
         vol_mod.In = lambda container: ("in", container)  # type: ignore[attr-defined]
         vol_mod.Any = lambda *x: ("any", x)  # type: ignore[attr-defined]
         vol_mod.All = lambda *x: x  # type: ignore[attr-defined]

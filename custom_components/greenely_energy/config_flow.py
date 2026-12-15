@@ -1,4 +1,4 @@
-"""Config flow for Greenely integration."""
+"""Config flow for the Greenely Energy integration."""
 
 from __future__ import annotations
 
@@ -17,6 +17,7 @@ from homeassistant.config_entries import (
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant, callback
 from homeassistant.exceptions import HomeAssistantError
+from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.helpers.selector import (
     BooleanSelector,
     NumberSelector,
@@ -44,32 +45,24 @@ from .const import (
     GREENELY_FACILITY_ID,
     GREENELY_PRICES,
     GREENELY_STATISTICS_BACKFILL_DAYS,
+    MAX_STATISTICS_BACKFILL_DAYS,
+    MIN_STATISTICS_BACKFILL_DAYS,
 )
 
 _LOGGER = logging.getLogger(__name__)
 
-def _build_credentials_schema(default_email: str | None = None) -> vol.Schema:
-    """Build the email/password schema used by user and reauth steps."""
-    email_field = (
-        vol.Required(CONF_EMAIL, default=default_email)
-        if default_email is not None
-        else vol.Required(CONF_EMAIL)
-    )
-    return vol.Schema(
-        {
-            email_field: TextSelector(
-                TextSelectorConfig(type=TextSelectorType.EMAIL, autocomplete="email")
-            ),
-            vol.Required(CONF_PASSWORD): TextSelector(
-                TextSelectorConfig(
-                    type=TextSelectorType.PASSWORD, autocomplete="current-password"
-                )
-            ),
-        }
-    )
-
-
-STEP_USER_DATA_SCHEMA = _build_credentials_schema()
+STEP_USER_DATA_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_EMAIL): TextSelector(
+            TextSelectorConfig(type=TextSelectorType.EMAIL, autocomplete="email")
+        ),
+        vol.Required(CONF_PASSWORD): TextSelector(
+            TextSelectorConfig(
+                type=TextSelectorType.PASSWORD, autocomplete="current-password"
+            )
+        ),
+    }
+)
 
 
 def format_facility_label(facility: dict[str, Any]) -> str:
@@ -102,20 +95,28 @@ def format_entry_title(facility: dict[str, Any]) -> str:
     return f"Greenely Energy Facility {facility_id}"
 
 
+def _resolve_entry_facility_id(entry: ConfigEntry) -> Any:
+    """Resolve the configured facility ID across data, options, and unique_id."""
+    configured_facility_id = entry.data.get(GREENELY_FACILITY_ID)
+    if configured_facility_id is None:
+        configured_facility_id = entry.options.get(GREENELY_FACILITY_ID)
+    if configured_facility_id is None:
+        configured_facility_id = getattr(entry, "unique_id", None)
+    return configured_facility_id
+
+
 class GreenelyHub:
     """Helper to authenticate and list facilities from Greenely."""
 
     def __init__(self, hass: HomeAssistant, email: str, password: str) -> None:
         self.hass = hass
-        self.api = GreenelyApi(email, password)
+        self.api = GreenelyApi(email, password, get_async_client(hass))
 
     async def authenticate_and_fetch_facilities(self) -> list[dict[str, Any]]:
         """Authenticate with Greenely and return all facilities on the account."""
         try:
-            await self.hass.async_add_executor_job(self.api.ensure_auth)
-            facilities = await self.hass.async_add_executor_job(
-                self.api.get_facility_ids
-            )
+            await self.api.async_ensure_auth()
+            facilities = await self.api.async_get_facility_ids()
         except GreenelyAuthError as err:
             raise InvalidAuth from err
         except GreenelyConnectionError as err:
@@ -135,7 +136,7 @@ class GreenelyHub:
 
 
 class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Handle a two-step config flow for Greenely (credentials -> facility)."""
+    """Handle config, reauth, and reconfigure flows for Greenely."""
 
     VERSION = 1
 
@@ -154,38 +155,57 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
         """Create the options flow."""
         return GreenelyOptionsFlow()
 
+    async def _async_validate_credentials(
+        self, email: str, password: str, context: str
+    ) -> tuple[list[dict[str, Any]] | None, dict[str, str]]:
+        """Authenticate credentials and fetch facilities, returning (facilities, errors)."""
+        errors: dict[str, str] = {}
+        hub = GreenelyHub(self.hass, email, password)
+        try:
+            facilities = await hub.authenticate_and_fetch_facilities()
+        except InvalidAuth:
+            errors["base"] = "invalid_auth"
+        except CannotConnect:
+            errors["base"] = "cannot_connect"
+        except NoFacilities:
+            errors["base"] = "no_facilities"
+        except Exception:
+            _LOGGER.exception("Unexpected exception during Greenely %s", context)
+            errors["base"] = "unknown"
+        else:
+            return facilities, errors
+        return None, errors
+
+    def _credentials_schema(self, suggested_email: str | None = None) -> vol.Schema:
+        """Return credentials schema with optional suggested email."""
+        if suggested_email:
+            return self.add_suggested_values_to_schema(
+                STEP_USER_DATA_SCHEMA, {CONF_EMAIL: suggested_email}
+            )
+        return STEP_USER_DATA_SCHEMA
+
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Step 1: Collect Greenely email and password, then fetch facilities."""
         errors: dict[str, str] = {}
+        suggested_email: str | None = None
         if user_input is not None:
             email = user_input[CONF_EMAIL].strip()
             password = user_input[CONF_PASSWORD]
-            hub = GreenelyHub(self.hass, email, password)
-            try:
-                facilities = await hub.authenticate_and_fetch_facilities()
-            except InvalidAuth:
-                errors["base"] = "invalid_auth"
-            except CannotConnect:
-                errors["base"] = "cannot_connect"
-            except NoFacilities:
-                errors["base"] = "no_facilities"
-            except Exception:
-                _LOGGER.exception("Unexpected exception during Greenely setup")
-                errors["base"] = "unknown"
-            else:
+            suggested_email = email
+            facilities, errors = await self._async_validate_credentials(
+                email, password, "setup"
+            )
+            if facilities is not None:
                 self._email = email
                 self._password = password
                 self._facilities = facilities
                 return await self.async_step_facility()
 
-        default_email = (
-            user_input.get(CONF_EMAIL) if user_input is not None else None
-        )
         return self.async_show_form(
             step_id="user",
-            data_schema=_build_credentials_schema(default_email),
+            data_schema=self._credentials_schema(suggested_email),
             errors=errors,
         )
 
@@ -263,6 +283,59 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
             step_id="facility", data_schema=data_schema, errors=errors
         )
 
+    async def _async_update_credentials_step(
+        self,
+        *,
+        entry: ConfigEntry,
+        step_id: str,
+        success_reason: str,
+        context: str,
+        user_input: dict[str, Any] | None,
+    ) -> ConfigFlowResult:
+        """Shared handler for reauth_confirm and reconfigure credential updates."""
+        errors: dict[str, str] = {}
+        configured_facility_id = _resolve_entry_facility_id(entry)
+        existing_email = str(entry.data.get(CONF_EMAIL, ""))
+        suggested_email = existing_email
+
+        if user_input is not None:
+            email = user_input[CONF_EMAIL].strip()
+            password = user_input[CONF_PASSWORD]
+            suggested_email = email
+            facilities, errors = await self._async_validate_credentials(
+                email, password, context
+            )
+            if facilities is not None:
+                facility_ids = {str(f["id"]).strip() for f in facilities}
+                if (
+                    configured_facility_id is not None
+                    and str(configured_facility_id).strip() not in facility_ids
+                ):
+                    return self.async_abort(reason="wrong_account")
+
+                return self.async_update_reload_and_abort(
+                    entry,
+                    data_updates={
+                        CONF_EMAIL: email,
+                        CONF_PASSWORD: password,
+                    },
+                    reason=success_reason,
+                )
+
+        return self.async_show_form(
+            step_id=step_id,
+            data_schema=self._credentials_schema(suggested_email),
+            errors=errors,
+            description_placeholders={
+                "email": existing_email,
+                "facility_id": (
+                    str(configured_facility_id)
+                    if configured_facility_id is not None
+                    else ""
+                ),
+            },
+        )
+
     async def async_step_reauth(
         self, entry_data: Mapping[str, Any]
     ) -> ConfigFlowResult:
@@ -273,56 +346,24 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Prompt the user to enter updated Greenely credentials."""
-        reauth_entry = self._get_reauth_entry()
-        errors: dict[str, str] = {}
-
-        if user_input is not None:
-            email = user_input[CONF_EMAIL].strip()
-            password = user_input[CONF_PASSWORD]
-            hub = GreenelyHub(self.hass, email, password)
-            try:
-                facilities = await hub.authenticate_and_fetch_facilities()
-            except InvalidAuth:
-                errors["base"] = "invalid_auth"
-            except CannotConnect:
-                errors["base"] = "cannot_connect"
-            except NoFacilities:
-                errors["base"] = "no_facilities"
-            except Exception:
-                _LOGGER.exception("Unexpected exception during Greenely reauth")
-                errors["base"] = "unknown"
-            else:
-                configured_facility_id = reauth_entry.data.get(GREENELY_FACILITY_ID)
-                if configured_facility_id is None:
-                    configured_facility_id = reauth_entry.options.get(
-                        GREENELY_FACILITY_ID
-                    )
-                if configured_facility_id is None:
-                    configured_facility_id = getattr(reauth_entry, "unique_id", None)
-                facility_ids = {str(f["id"]).strip() for f in facilities}
-                if (
-                    configured_facility_id is not None
-                    and str(configured_facility_id).strip() not in facility_ids
-                ):
-                    return self.async_abort(reason="wrong_account")
-
-                return self.async_update_reload_and_abort(
-                    reauth_entry,
-                    data_updates={
-                        CONF_EMAIL: email,
-                        CONF_PASSWORD: password,
-                    },
-                )
-
-        default_email = (
-            user_input[CONF_EMAIL]
-            if user_input is not None and CONF_EMAIL in user_input
-            else reauth_entry.data.get(CONF_EMAIL, "")
-        )
-        return self.async_show_form(
+        return await self._async_update_credentials_step(
+            entry=self._get_reauth_entry(),
             step_id="reauth_confirm",
-            data_schema=_build_credentials_schema(default_email),
-            errors=errors,
+            success_reason="reauth_successful",
+            context="reauth",
+            user_input=user_input,
+        )
+
+    async def async_step_reconfigure(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """Allow the user to proactively update credentials via Reconfigure."""
+        return await self._async_update_credentials_step(
+            entry=self._get_reconfigure_entry(),
+            step_id="reconfigure",
+            success_reason="reconfigure_successful",
+            context="reconfigure",
+            user_input=user_input,
         )
 
 
@@ -370,8 +411,8 @@ class GreenelyOptionsFlow(OptionsFlow):
                     ),
                 ): NumberSelector(
                     NumberSelectorConfig(
-                        min=1,
-                        max=3650,
+                        min=MIN_STATISTICS_BACKFILL_DAYS,
+                        max=MAX_STATISTICS_BACKFILL_DAYS,
                         step=1,
                         mode=NumberSelectorMode.BOX,
                     )

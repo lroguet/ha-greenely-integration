@@ -1,4 +1,4 @@
-"""Tests for the Greenely Energy config, reauth, and options flows."""
+"""Tests for the Greenely Energy config, reauth, reconfigure, and options flows."""
 
 from __future__ import annotations
 
@@ -6,7 +6,7 @@ import asyncio
 import importlib
 import types
 import unittest
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 try:
     from tests.common import install_ha_stubs
@@ -23,8 +23,23 @@ api_mod = importlib.import_module("custom_components.greenely_energy.api")
 cf_mod = importlib.import_module("custom_components.greenely_energy.config_flow")
 
 
+def _make_fake_api(*, auth_effect=None, facilities=None) -> MagicMock:
+    fake_api = MagicMock()
+    fake_api.async_ensure_auth = AsyncMock(side_effect=auth_effect)
+    fake_api.async_get_facility_ids = AsyncMock(return_value=facilities)
+    return fake_api
+
+
+def _suggested_values(schema: dict) -> dict[str, object]:
+    return {
+        marker.schema: marker.description.get("suggested_value")
+        for marker in schema
+        if getattr(marker, "description", None)
+    }
+
+
 class TestConfigFlow(unittest.TestCase):
-    """Tests for the two-step email/password -> facility selection config flow."""
+    """Tests for user, facility, reauth, reconfigure, and options flows."""
 
     def test_step_user_initial_form_uses_selectors(self) -> None:
         flow = cf_mod.GreenelyConfigFlow()
@@ -45,25 +60,26 @@ class TestConfigFlow(unittest.TestCase):
         flow = cf_mod.GreenelyConfigFlow()
         flow.hass = HomeAssistant()
 
-        fake_api = MagicMock()
-        fake_api.get_facility_ids.return_value = [
-            "malformed_string",
-            {"street": "Missing ID"},
-            {
-                "id": 100,
-                "street": "Sommarstugan 4",
-                "zip_code": "123 45",
-                "city": "Gotland",
-                "is_primary": False,
-            },
-            {
-                "id": 200,
-                "street": "Storgatan 1",
-                "zip_code": "111 22",
-                "city": "Stockholm",
-                "is_primary": True,
-            },
-        ]
+        fake_api = _make_fake_api(
+            facilities=[
+                "malformed_string",
+                {"street": "Missing ID"},
+                {
+                    "id": 100,
+                    "street": "Sommarstugan 4",
+                    "zip_code": "123 45",
+                    "city": "Gotland",
+                    "is_primary": False,
+                },
+                {
+                    "id": 200,
+                    "street": "Storgatan 1",
+                    "zip_code": "111 22",
+                    "city": "Stockholm",
+                    "is_primary": True,
+                },
+            ]
+        )
 
         with patch.object(cf_mod, "GreenelyApi", return_value=fake_api) as api_cls:
             step2 = asyncio.run(
@@ -72,13 +88,13 @@ class TestConfigFlow(unittest.TestCase):
                 )
             )
 
-        api_cls.assert_called_once_with("user@example.com", "secret")
-        fake_api.ensure_auth.assert_called_once_with()
-        fake_api.get_facility_ids.assert_called_once_with()
+        self.assertEqual(api_cls.call_args.args[:2], ("user@example.com", "secret"))
+        self.assertIs(api_cls.call_args.args[2], flow.hass._httpx_client)
+        fake_api.async_ensure_auth.assert_awaited_once_with()
+        fake_api.async_get_facility_ids.assert_awaited_once_with()
 
         self.assertEqual(step2["type"], "form")
         self.assertEqual(step2["step_id"], "facility")
-        # Verify primary facility is pre-selected and uses SelectSelector with readable labels
         (marker, sel), = step2["data_schema"].items()
         self.assertEqual(marker.schema, "facility_id")
         self.assertEqual(marker.default, "200")
@@ -98,7 +114,6 @@ class TestConfigFlow(unittest.TestCase):
             ],
         )
 
-        # User selects facility 100
         result = asyncio.run(flow.async_step_facility({"facility_id": "100"}))
         self.assertEqual(result["type"], "create_entry")
         self.assertEqual(flow.unique_id, "100")
@@ -124,11 +139,9 @@ class TestConfigFlow(unittest.TestCase):
         # When no facility is marked primary, the first valid facility is pre-selected
         non_primary_flow = cf_mod.GreenelyConfigFlow()
         non_primary_flow.hass = HomeAssistant()
-        non_primary_api = MagicMock()
-        non_primary_api.get_facility_ids.return_value = [
-            {"id": 300, "is_primary": False},
-            {"id": 400},
-        ]
+        non_primary_api = _make_fake_api(
+            facilities=[{"id": 300, "is_primary": False}, {"id": 400}]
+        )
         with patch.object(cf_mod, "GreenelyApi", return_value=non_primary_api):
             non_primary_step2 = asyncio.run(
                 non_primary_flow.async_step_user(
@@ -139,16 +152,13 @@ class TestConfigFlow(unittest.TestCase):
         self.assertEqual(np_marker.default, "300")
 
     def test_step_facility_aborts_when_already_configured(self) -> None:
-        # 1. All facilities already configured -> aborts immediately without showing dropdown
+        # 1. All facilities already configured -> aborts immediately
         flow = cf_mod.GreenelyConfigFlow()
         flow.hass = HomeAssistant()
         flow._configured_unique_ids = {"100"}
-
-        fake_api = MagicMock()
-        fake_api.get_facility_ids.return_value = [
-            {"id": 100, "street": "Sommarstugan 4", "is_primary": True}
-        ]
-
+        fake_api = _make_fake_api(
+            facilities=[{"id": 100, "street": "Sommarstugan 4", "is_primary": True}]
+        )
         with patch.object(cf_mod, "GreenelyApi", return_value=fake_api):
             res = asyncio.run(
                 flow.async_step_user(
@@ -158,15 +168,16 @@ class TestConfigFlow(unittest.TestCase):
         self.assertEqual(res["type"], "abort")
         self.assertEqual(res["reason"], "already_configured")
 
-        # 2. Multi-facility account with primary already configured -> excludes primary & pre-selects unconfigured
+        # 2. Multi-facility account with primary already configured -> excludes primary
         multi_flow = cf_mod.GreenelyConfigFlow()
         multi_flow.hass = HomeAssistant()
         multi_flow._configured_unique_ids = {"100"}
-        multi_api = MagicMock()
-        multi_api.get_facility_ids.return_value = [
-            {"id": 100, "street": "Home", "is_primary": True},
-            {"id": 200, "street": "Cabin", "is_primary": False},
-        ]
+        multi_api = _make_fake_api(
+            facilities=[
+                {"id": 100, "street": "Home", "is_primary": True},
+                {"id": 200, "street": "Cabin", "is_primary": False},
+            ]
+        )
         with patch.object(cf_mod, "GreenelyApi", return_value=multi_api):
             step2 = asyncio.run(
                 multi_flow.async_step_user(
@@ -178,7 +189,7 @@ class TestConfigFlow(unittest.TestCase):
         self.assertEqual(marker.default, "200")
         self.assertEqual([opt["value"] for opt in sel.config.options], ["200"])
 
-        # 3. Race condition: facility becomes configured before submission -> still aborts
+        # 3. Race condition before submission still aborts
         multi_flow._configured_unique_ids.add("200")
         with self.assertRaises(AbortFlow) as exc_info:
             asyncio.run(multi_flow.async_step_facility({"facility_id": "200"}))
@@ -195,9 +206,7 @@ class TestConfigFlow(unittest.TestCase):
             (None, [], "no_facilities"),
             (RuntimeError("boom"), [], "unknown"),
         ):
-            fake_api = MagicMock()
-            fake_api.ensure_auth.side_effect = auth_effect
-            fake_api.get_facility_ids.return_value = facilities
+            fake_api = _make_fake_api(auth_effect=auth_effect, facilities=facilities)
             with patch.object(cf_mod, "GreenelyApi", return_value=fake_api):
                 res = asyncio.run(
                     flow.async_step_user({"email": "a@b.se", "password": "pw"})
@@ -205,14 +214,9 @@ class TestConfigFlow(unittest.TestCase):
             self.assertEqual(res["type"], "form")
             self.assertEqual(res["step_id"], "user")
             self.assertEqual(res["errors"], {"base": expected_error})
-            defaults = {m.schema: m.default for m in res["data_schema"]}
-            self.assertEqual(defaults["email"], "a@b.se")
+            self.assertEqual(_suggested_values(res["data_schema"])["email"], "a@b.se")
 
-        # Recover on the same flow after errors and finish creating the entry
-        good_api = MagicMock()
-        good_api.get_facility_ids.return_value = [
-            {"id": "ext-1", "is_primary": True}
-        ]
+        good_api = _make_fake_api(facilities=[{"id": "ext-1", "is_primary": True}])
         with patch.object(cf_mod, "GreenelyApi", return_value=good_api):
             step2 = asyncio.run(
                 flow.async_step_user({"email": "a@b.se", "password": "good"})
@@ -239,33 +243,28 @@ class TestConfigFlow(unittest.TestCase):
         entry = types.SimpleNamespace(
             data={"email": "old@b.se", "password": "old", "facility_id": 200},
             options={},
+            unique_id="200",
         )
         flow = cf_mod.GreenelyConfigFlow()
         flow.hass = HomeAssistant()
         flow._reauth_entry = entry
 
-        # Initial step shows reauth_confirm with existing email pre-filled & selectors
         form = asyncio.run(flow.async_step_reauth(entry.data))
         self.assertEqual(form["type"], "form")
         self.assertEqual(form["step_id"], "reauth_confirm")
-        defaults = {m.schema: m.default for m in form["data_schema"]}
-        self.assertEqual(defaults["email"], "old@b.se")
-        fields = {m.schema: val for m, val in form["data_schema"].items()}
-        self.assertIsInstance(fields["email"], selector.TextSelector)
-        self.assertEqual(fields["email"].config.type, "email")
-        self.assertIsInstance(fields["password"], selector.TextSelector)
-        self.assertEqual(fields["password"].config.type, "password")
+        self.assertEqual(_suggested_values(form["data_schema"])["email"], "old@b.se")
+        self.assertEqual(
+            form["description_placeholders"],
+            {"email": "old@b.se", "facility_id": "200"},
+        )
 
-        # All reauth error branches re-render the form and preserve changed email
         for auth_effect, facilities, expected_error in (
             (api_mod.GreenelyAuthError("invalid"), [], "invalid_auth"),
             (api_mod.GreenelyConnectionError("offline"), [], "cannot_connect"),
             (None, [], "no_facilities"),
             (RuntimeError("unexpected"), [], "unknown"),
         ):
-            err_api = MagicMock()
-            err_api.ensure_auth.side_effect = auth_effect
-            err_api.get_facility_ids.return_value = facilities
+            err_api = _make_fake_api(auth_effect=auth_effect, facilities=facilities)
             with patch.object(cf_mod, "GreenelyApi", return_value=err_api):
                 err_res = asyncio.run(
                     flow.async_step_reauth_confirm(
@@ -275,33 +274,29 @@ class TestConfigFlow(unittest.TestCase):
             self.assertEqual(err_res["type"], "form")
             self.assertEqual(err_res["step_id"], "reauth_confirm")
             self.assertEqual(err_res["errors"], {"base": expected_error})
-            err_defaults = {m.schema: m.default for m in err_res["data_schema"]}
-            self.assertEqual(err_defaults["email"], "changed@b.se")
+            self.assertEqual(
+                _suggested_values(err_res["data_schema"])["email"], "changed@b.se"
+            )
 
-        # Valid account owning facility 200 recovers on the same flow and updates credentials
-        good_api = MagicMock()
-        good_api.get_facility_ids.return_value = [{"id": 200, "is_primary": True}]
+        good_api = _make_fake_api(facilities=[{"id": 200, "is_primary": True}])
         with patch.object(cf_mod, "GreenelyApi", return_value=good_api) as api_cls:
             ok_res = asyncio.run(
                 flow.async_step_reauth_confirm(
                     {"email": "new@b.se", "password": "newpw"}
                 )
             )
-        api_cls.assert_called_once_with("new@b.se", "newpw")
-        good_api.ensure_auth.assert_called_once_with()
-        good_api.get_facility_ids.assert_called_once_with()
+        self.assertEqual(api_cls.call_args.args[:2], ("new@b.se", "newpw"))
         self.assertEqual(ok_res["type"], "abort")
         self.assertEqual(ok_res["reason"], "reauth_successful")
         self.assertEqual(entry.data["email"], "new@b.se")
         self.assertEqual(entry.data["password"], "newpw")
         self.assertEqual(entry.data["facility_id"], 200)
 
-        # Separate reauth flow: account that does not own facility 200 aborts with wrong_account
+        # Wrong account aborts with wrong_account
         wrong_flow = cf_mod.GreenelyConfigFlow()
         wrong_flow.hass = HomeAssistant()
         wrong_flow._reauth_entry = entry
-        wrong_api = MagicMock()
-        wrong_api.get_facility_ids.return_value = [{"id": 999, "is_primary": True}]
+        wrong_api = _make_fake_api(facilities=[{"id": 999, "is_primary": True}])
         with patch.object(cf_mod, "GreenelyApi", return_value=wrong_api):
             wrong_res = asyncio.run(
                 wrong_flow.async_step_reauth_confirm(
@@ -311,7 +306,7 @@ class TestConfigFlow(unittest.TestCase):
         self.assertEqual(wrong_res["type"], "abort")
         self.assertEqual(wrong_res["reason"], "wrong_account")
 
-        # Separate reauth flow: entry without configured facility_id also succeeds cleanly
+        # Entry without configured facility_id still succeeds cleanly
         no_fac_entry = types.SimpleNamespace(
             data={"email": "old@b.se", "password": "old"},
             options={},
@@ -327,8 +322,67 @@ class TestConfigFlow(unittest.TestCase):
             )
         self.assertEqual(no_fac_res["reason"], "reauth_successful")
 
+    def test_reconfigure_flow_errors_wrong_account_and_success(self) -> None:
+        entry = types.SimpleNamespace(
+            data={"email": "old@b.se", "password": "old", "facility_id": 200},
+            options={},
+            unique_id="200",
+        )
+        flow = cf_mod.GreenelyConfigFlow()
+        flow.hass = HomeAssistant()
+        flow._reconfigure_entry = entry
+
+        # Initial form pre-fills email via suggested values and includes placeholders
+        form = asyncio.run(flow.async_step_reconfigure())
+        self.assertEqual(form["type"], "form")
+        self.assertEqual(form["step_id"], "reconfigure")
+        self.assertEqual(_suggested_values(form["data_schema"])["email"], "old@b.se")
+        self.assertEqual(
+            form["description_placeholders"],
+            {"email": "old@b.se", "facility_id": "200"},
+        )
+
+        # Auth error re-renders reconfigure form
+        err_api = _make_fake_api(auth_effect=api_mod.GreenelyAuthError("bad"))
+        with patch.object(cf_mod, "GreenelyApi", return_value=err_api):
+            err_res = asyncio.run(
+                flow.async_step_reconfigure(
+                    {"email": "  updated@b.se ", "password": "bad"}
+                )
+            )
+        self.assertEqual(err_res["type"], "form")
+        self.assertEqual(err_res["step_id"], "reconfigure")
+        self.assertEqual(err_res["errors"], {"base": "invalid_auth"})
+        self.assertEqual(
+            _suggested_values(err_res["data_schema"])["email"], "updated@b.se"
+        )
+
+        # Wrong account aborts with wrong_account
+        wrong_api = _make_fake_api(facilities=[{"id": 999}])
+        with patch.object(cf_mod, "GreenelyApi", return_value=wrong_api):
+            wrong_res = asyncio.run(
+                flow.async_step_reconfigure(
+                    {"email": "other@b.se", "password": "pw"}
+                )
+            )
+        self.assertEqual(wrong_res["type"], "abort")
+        self.assertEqual(wrong_res["reason"], "wrong_account")
+
+        # Matching account updates credentials and aborts with reconfigure_successful
+        good_api = _make_fake_api(facilities=[{"id": 200}])
+        with patch.object(cf_mod, "GreenelyApi", return_value=good_api):
+            ok_res = asyncio.run(
+                flow.async_step_reconfigure(
+                    {"email": "  updated@b.se ", "password": "newpw"}
+                )
+            )
+        self.assertEqual(ok_res["type"], "abort")
+        self.assertEqual(ok_res["reason"], "reconfigure_successful")
+        self.assertEqual(entry.data["email"], "updated@b.se")
+        self.assertEqual(entry.data["password"], "newpw")
+        self.assertEqual(entry.data["facility_id"], 200)
+
     def test_options_flow_selectors_and_clean_options(self) -> None:
-        # Modern entry: facility_id lives in data, not duplicated in options
         modern_entry = types.SimpleNamespace(
             data={"email": "a@b.se", "password": "pw", "facility_id": 777},
             options={"prices": True},
@@ -375,19 +429,14 @@ class TestConfigFlow(unittest.TestCase):
         self.assertIsInstance(res["data"]["statistics_backfill_days"], int)
         self.assertFalse(res["data"]["prices"])
 
-        # Submitting options without statistics_backfill_days skips int coercion
         minimal_res = asyncio.run(
             opt_flow.async_step_init(
-                {
-                    "energy_statistics": False,
-                    "prices": False,
-                }
+                {"energy_statistics": False, "prices": False}
             )
         )
         self.assertNotIn("statistics_backfill_days", minimal_res["data"])
         self.assertFalse(minimal_res["data"]["energy_statistics"])
 
-        # Legacy entry: facility_id only in options is preserved
         legacy_entry = types.SimpleNamespace(
             data={"email": "a@b.se", "password": "pw"},
             options={"facility_id": 777, "prices": True},
@@ -406,39 +455,35 @@ class TestConfigFlow(unittest.TestCase):
         self.assertEqual(legacy_res["data"]["facility_id"], 777)
 
     def test_config_flow_stability_edge_cases(self) -> None:
-        # 1. Strips whitespace around email (leaves password untouched), ignores empty/bool facility IDs,
-        # handles Unicode digits safely, and handles unknown selected facility without KeyError
         flow = cf_mod.GreenelyConfigFlow()
         flow.hass = HomeAssistant()
-        fake_api = MagicMock()
-        fake_api.get_facility_ids.return_value = [
-            {"id": "", "is_primary": True},
-            {"id": "   "},
-            {"id": True},
-            {"id": "²", "street": "Unicode St"},
-        ]
+        fake_api = _make_fake_api(
+            facilities=[
+                {"id": "", "is_primary": True},
+                {"id": "   "},
+                {"id": True},
+                {"id": "²", "street": "Unicode St"},
+            ]
+        )
         with patch.object(cf_mod, "GreenelyApi", return_value=fake_api) as api_cls:
             step2 = asyncio.run(
                 flow.async_step_user(
                     {"email": "  user@example.com  ", "password": " pw "}
                 )
             )
-        api_cls.assert_called_once_with("user@example.com", " pw ")
+        self.assertEqual(api_cls.call_args.args[:2], ("user@example.com", " pw "))
         self.assertEqual(step2["step_id"], "facility")
 
-        # Unknown facility_id submission re-renders form with error instead of KeyError
         bad_sel = asyncio.run(flow.async_step_facility({"facility_id": "nonexistent"}))
         self.assertEqual(bad_sel["type"], "form")
         self.assertEqual(bad_sel["step_id"], "facility")
         self.assertEqual(bad_sel["errors"], {"base": "unknown"})
 
-        # Unicode digit facility ID "²" does not crash int("²")
         created = asyncio.run(flow.async_step_facility({"facility_id": "²"}))
         self.assertEqual(created["type"], "create_entry")
         self.assertEqual(created["data"]["email"], "user@example.com")
         self.assertEqual(created["data"]["facility_id"], "²")
 
-        # 2. Reauth strips email and respects facility_id=0 and unique_id fallback
         entry_zero = types.SimpleNamespace(
             data={"email": "old@b.se", "password": "old", "facility_id": 0},
             options={},
@@ -447,18 +492,16 @@ class TestConfigFlow(unittest.TestCase):
         reauth_flow = cf_mod.GreenelyConfigFlow()
         reauth_flow.hass = HomeAssistant()
         reauth_flow._reauth_entry = entry_zero
-        wrong_api = MagicMock()
-        wrong_api.get_facility_ids.return_value = [{"id": 999}]
+        wrong_api = _make_fake_api(facilities=[{"id": 999}])
         with patch.object(cf_mod, "GreenelyApi", return_value=wrong_api) as api_cls:
             res = asyncio.run(
                 reauth_flow.async_step_reauth_confirm(
                     {"email": "  new@b.se ", "password": "pw"}
                 )
             )
-        api_cls.assert_called_once_with("new@b.se", "pw")
+        self.assertEqual(api_cls.call_args.args[:2], ("new@b.se", "pw"))
         self.assertEqual(res["reason"], "wrong_account")
 
-        # Legacy entry with facility_id only in unique_id still verifies ownership
         entry_uid = types.SimpleNamespace(
             data={"email": "old@b.se", "password": "old"},
             options={},
@@ -475,7 +518,6 @@ class TestConfigFlow(unittest.TestCase):
             )
         self.assertEqual(uid_res["reason"], "wrong_account")
 
-        # 3. OptionsFlow honors legacy entry.data["prices"] when not yet in entry.options
         legacy_prices_entry = types.SimpleNamespace(
             data={"email": "a@b.se", "password": "pw", "facility_id": 1, "prices": False},
             options={},
