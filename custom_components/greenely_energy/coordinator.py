@@ -51,6 +51,8 @@ from .statistics import (
     build_energy_metadata,
     build_reconciled_statistic_data,
     build_statistic_data,
+    compute_next_statistics_update_interval,
+    compute_poll_jitter_seconds,
     extract_hourly_sums,
     extract_last_stat,
     has_hourly_gap,
@@ -236,6 +238,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         self._api = api
         self._facility_id = str(facility_id)
         self._backfill_days = max(1, int(backfill_days))
+        self._poll_jitter_seconds = compute_poll_jitter_seconds(self._facility_id)
 
     async def _async_update_data(self) -> GreenelyStatisticsData:
         """Fetch new hourly usage and cost into Home Assistant LTS."""
@@ -245,17 +248,23 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
             local_tz = dt_util.get_default_time_zone()
             now_local = dt_util.now(local_tz)
             yesterday_local = now_local.date() - timedelta(days=1)
+            current_hour_utc = now_local.astimezone(UTC).replace(
+                minute=0, second=0, microsecond=0
+            )
+            two_hours_ago_ts = int((current_hour_utc - timedelta(hours=2)).timestamp())
 
             consumption_id = make_statistic_id(
                 self._facility_id, CONSUMPTION_STATISTIC_SUFFIX
             )
-            consumption_entries = await self._async_sync_series(
+            consumption_entries, consumption_latest_ts = await self._async_sync_series(
                 metadata=build_energy_metadata(
                     consumption_id,
                     f"Greenely Energy {self._facility_id} Electricity Consumption",
                 ),
                 fetch_fn=self._api.get_hourly_usage,
                 value_key="usage",
+                now_local=now_local,
+                local_tz=local_tz,
                 scale_divisor=ENERGY_SCALE_DIVISOR,
                 allow_negative=False,
             )
@@ -269,8 +278,9 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
 
             currency = getattr(getattr(self.hass, "config", None), "currency", None)
             cost_id = make_statistic_id(self._facility_id, COST_STATISTIC_SUFFIX)
+            cost_latest_ts: int | None = None
             try:
-                await self._async_sync_series(
+                _, cost_latest_ts = await self._async_sync_series(
                     metadata=build_cost_metadata(
                         cost_id,
                         f"Greenely Energy {self._facility_id} Electricity Cost",
@@ -278,6 +288,8 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
                     ),
                     fetch_fn=self._api.get_hourly_cost,
                     value_key="cost",
+                    now_local=now_local,
+                    local_tz=local_tz,
                     scale_divisor=COST_SCALE_DIVISOR,
                     allow_negative=True,
                 )
@@ -289,6 +301,16 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
             ) from err
         except GreenelyConnectionError as err:
             raise UpdateFailed(f"Unable to connect to Greenely API: {err}") from err
+
+        is_single_hour_behind = (
+            consumption_latest_ts == two_hours_ago_ts
+            or cost_latest_ts == two_hours_ago_ts
+        )
+        self.update_interval = compute_next_statistics_update_interval(
+            now_local,
+            is_single_hour_behind=is_single_hour_behind,
+            jitter_seconds=self._poll_jitter_seconds,
+        )
 
         return GreenelyStatisticsData(
             yesterday_usage_kwh=yesterday_kwh,
@@ -360,12 +382,15 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         metadata: StatisticMetaData,
         fetch_fn: Callable[[date, date], dict[str, Any] | None],
         value_key: str,
+        now_local: datetime,
+        local_tz: tzinfo,
         scale_divisor: float = ENERGY_SCALE_DIVISOR,
         allow_negative: bool = False,
-    ) -> list[tuple[datetime, float]] | None:
+    ) -> tuple[list[tuple[datetime, float]] | None, int | None]:
         """Synchronize a single hourly series into HA external Long-Term Statistics.
 
-        Returns the fetched (utc_start, value) entries, or None if already up to date.
+        Returns (fetched_entries, latest_stored_ts), where fetched_entries is None
+        if already up to date.
         """
         statistic_id = metadata["statistic_id"]
         last_stats = await get_instance(self.hass).async_add_executor_job(
@@ -378,8 +403,6 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         )
         last_start_ts, last_sum = extract_last_stat(last_stats, statistic_id)
 
-        local_tz = dt_util.get_default_time_zone()
-        now_local = dt_util.now(local_tz)
         current_hour_utc = now_local.astimezone(UTC).replace(
             minute=0, second=0, microsecond=0
         )
@@ -439,7 +462,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
                     statistic_id,
                     current_hour_utc - timedelta(hours=1),
                 )
-                return None
+                return None, last_start_ts
 
             if can_reconcile:
                 start_date = datetime.fromtimestamp(
@@ -468,7 +491,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
             )
         if not stats:
             _LOGGER.debug("No new finalized hourly entries found for %s", statistic_id)
-            return entries
+            return entries, last_start_ts
 
         async_add_external_statistics(self.hass, metadata, stats)
         _LOGGER.debug(
@@ -478,7 +501,13 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
             stats[-1]["sum"],
             metadata.get("unit_of_measurement", ""),
         )
-        return entries
+        written_latest_ts = int(stats[-1]["start"].timestamp())
+        latest_stored_ts = (
+            max(last_start_ts, written_latest_ts)
+            if last_start_ts is not None
+            else written_latest_ts
+        )
+        return entries, latest_stored_ts
 
     async def _async_fetch_chunked_hourly(
         self,

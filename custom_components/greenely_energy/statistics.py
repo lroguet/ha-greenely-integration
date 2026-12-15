@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
+import hashlib
 import logging
 import re
 from typing import Any
@@ -21,6 +22,10 @@ from .const import DOMAIN
 _LOGGER = logging.getLogger(__name__)
 
 STATISTICS_UPDATE_INTERVAL = timedelta(hours=1)
+STATISTICS_POLL_MINUTE = 15
+STATISTICS_RETRY_MINUTE = 35
+STATISTICS_JITTER_MAX_SECONDS = 120
+MIN_STATISTICS_POLL_GAP = timedelta(minutes=5)
 MAX_FETCH_CHUNK_DAYS = 90
 RECONCILE_LOOKBACK_DAYS = 7
 STATISTIC_VALUE_TOLERANCE = 5e-6
@@ -397,3 +402,40 @@ def extract_last_stat(
     raw_sum = row.get("sum")
     last_sum = float(raw_sum) if isinstance(raw_sum, (int, float)) else 0.0
     return last_start_ts, last_sum
+
+
+def compute_poll_jitter_seconds(facility_id: str | int) -> int:
+    """Compute deterministic per-facility jitter in [0, STATISTICS_JITTER_MAX_SECONDS)."""
+    digest = hashlib.sha256(str(facility_id).encode("utf-8")).digest()
+    return int.from_bytes(digest[:4], "big") % STATISTICS_JITTER_MAX_SECONDS
+
+
+def compute_next_statistics_update_interval(
+    now: datetime,
+    *,
+    is_single_hour_behind: bool,
+    jitter_seconds: int = 0,
+) -> timedelta:
+    """Compute the next clock-aligned UTC poll interval for statistics sync."""
+    now_utc = now.astimezone(UTC)
+    current_hour_utc = now_utc.replace(minute=0, second=0, microsecond=0)
+    jitter = timedelta(seconds=jitter_seconds)
+
+    primary_this_hour = (
+        current_hour_utc + timedelta(minutes=STATISTICS_POLL_MINUTE) + jitter
+    )
+    retry_this_hour = (
+        current_hour_utc + timedelta(minutes=STATISTICS_RETRY_MINUTE) + jitter
+    )
+    primary_next_hour = (
+        current_hour_utc
+        + timedelta(hours=1, minutes=STATISTICS_POLL_MINUTE)
+        + jitter
+    )
+
+    if is_single_hour_behind:
+        for candidate in (primary_this_hour, retry_this_hour):
+            delta = candidate - now_utc
+            if delta >= MIN_STATISTICS_POLL_GAP:
+                return delta
+    return primary_next_hour - now_utc

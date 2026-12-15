@@ -74,15 +74,21 @@ jobs:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
+          PRERELEASE_FLAG=()
+          if [[ "$TAG" == *-* ]]; then
+            PRERELEASE_FLAG=(--prerelease)
+          fi
           if [ -f "$GITHUB_WORKSPACE/release_notes.md" ]; then
             gh release create "$TAG" "$GITHUB_WORKSPACE/greenely_energy.zip" \
               --draft \
+              "${PRERELEASE_FLAG[@]}" \
               --verify-tag \
               --title "$TAG" \
               --notes-file "$GITHUB_WORKSPACE/release_notes.md"
           else
             gh release create "$TAG" "$GITHUB_WORKSPACE/greenely_energy.zip" \
               --draft \
+              "${PRERELEASE_FLAG[@]}" \
               --verify-tag \
               --title "$TAG" \
               --generate-notes

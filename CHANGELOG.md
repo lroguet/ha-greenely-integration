@@ -5,6 +5,12 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.4-beta.1] - 2026-12-15
+
+### Changed
+- Aligned `GreenelyStatisticsCoordinator` hourly electricity consumption and cost Long-Term Statistics polling to `:15` past each UTC hour with deterministic per-facility jitter (`0–119 s`, DST-safe) instead of drifting relative to Home Assistant startup time.
+- Added a single fallback retry at `:35` past the hour (+ same jitter) when a synced series is exactly one completed hour behind (`current_hour - 2h`), catching delayed Greenely hourly finalizations promptly without adding extra API calls for DSO-delayed accounts.
+
 ## [1.3.3] - 2026-12-08
 
 ### Fixed

@@ -156,12 +156,139 @@ class TestStatisticsHelpers(unittest.TestCase):
         self.assertEqual(incremental[0]["start"], datetime(2025, 11, 28, 1, 0, tzinfo=UTC))
         self.assertEqual(incremental[0]["sum"], 2.665)
 
-        again = stats_mod.build_statistic_data(
-            entries,
-            int(incremental[-1]["start"].timestamp()),
-            incremental[-1]["sum"],
+        self.assertEqual(
+            stats_mod.build_statistic_data(
+                entries,
+                int(incremental[-1]["start"].timestamp()),
+                incremental[-1]["sum"],
+            ),
+            [],
         )
-        self.assertEqual(again, [])
+
+    def test_compute_poll_jitter_seconds(self) -> None:
+        j_int = stats_mod.compute_poll_jitter_seconds(196202)
+        j_str = stats_mod.compute_poll_jitter_seconds("196202")
+        self.assertEqual(j_int, j_str)
+        self.assertGreaterEqual(j_int, 0)
+        self.assertLess(j_int, stats_mod.STATISTICS_JITTER_MAX_SECONDS)
+
+        distinct = {
+            stats_mod.compute_poll_jitter_seconds(fid)
+            for fid in ("42", "999", "196202", "facility-a", "facility-b")
+        }
+        self.assertGreater(len(distinct), 1)
+
+    def test_compute_next_statistics_update_interval(self) -> None:
+        # Caught up / >1h behind -> always next hour's :15 + jitter
+        for minute in (3, 15, 59):
+            now = datetime(2026, 12, 9, 16, minute, 0, tzinfo=STOCKHOLM)
+            expected = timedelta(hours=1, minutes=15 - minute)
+            self.assertEqual(
+                stats_mod.compute_next_statistics_update_interval(
+                    now, is_single_hour_behind=False, jitter_seconds=0
+                ),
+                expected,
+            )
+
+        # Single hour behind early in hour (>= 5 min before :15) -> :15 + jitter
+        self.assertEqual(
+            stats_mod.compute_next_statistics_update_interval(
+                datetime(2026, 12, 9, 16, 3, 0, tzinfo=STOCKHOLM),
+                is_single_hour_behind=True,
+                jitter_seconds=0,
+            ),
+            timedelta(minutes=12),
+        )
+
+        # Single hour behind within < 5 min of :15 or right after :15 -> :35 + jitter
+        self.assertEqual(
+            stats_mod.compute_next_statistics_update_interval(
+                datetime(2026, 12, 9, 16, 14, 0, tzinfo=STOCKHOLM),
+                is_single_hour_behind=True,
+                jitter_seconds=0,
+            ),
+            timedelta(minutes=21),
+        )
+        self.assertEqual(
+            stats_mod.compute_next_statistics_update_interval(
+                datetime(2026, 12, 9, 16, 15, 2, tzinfo=STOCKHOLM),
+                is_single_hour_behind=True,
+                jitter_seconds=0,
+            ),
+            timedelta(minutes=19, seconds=58),
+        )
+
+        # Single hour behind within < 5 min of :35 or after :35 -> next hour :15 + jitter
+        self.assertEqual(
+            stats_mod.compute_next_statistics_update_interval(
+                datetime(2026, 12, 9, 16, 33, 0, tzinfo=STOCKHOLM),
+                is_single_hour_behind=True,
+                jitter_seconds=0,
+            ),
+            timedelta(minutes=42),
+        )
+        self.assertEqual(
+            stats_mod.compute_next_statistics_update_interval(
+                datetime(2026, 12, 9, 16, 35, 2, tzinfo=STOCKHOLM),
+                is_single_hour_behind=True,
+                jitter_seconds=0,
+            ),
+            timedelta(minutes=39, seconds=58),
+        )
+
+        # Non-zero jitter shifts primary, retry, and next-hour targets identically
+        jitter = 73
+        self.assertEqual(
+            stats_mod.compute_next_statistics_update_interval(
+                datetime(2026, 12, 9, 16, 3, 0, tzinfo=STOCKHOLM),
+                is_single_hour_behind=True,
+                jitter_seconds=jitter,
+            ),
+            timedelta(minutes=12, seconds=jitter),
+        )
+        self.assertEqual(
+            stats_mod.compute_next_statistics_update_interval(
+                datetime(2026, 12, 9, 16, 15, 0, tzinfo=STOCKHOLM),
+                is_single_hour_behind=True,
+                jitter_seconds=jitter,
+            ),
+            timedelta(minutes=20, seconds=jitter),
+        )
+        self.assertEqual(
+            stats_mod.compute_next_statistics_update_interval(
+                datetime(2026, 12, 9, 16, 15, 0, tzinfo=STOCKHOLM),
+                is_single_hour_behind=False,
+                jitter_seconds=jitter,
+            ),
+            timedelta(hours=1, seconds=jitter),
+        )
+
+        # DST spring-forward (2026-03-29 01:15+01:00 -> 03:15+02:00 is 1h in UTC)
+        self.assertEqual(
+            stats_mod.compute_next_statistics_update_interval(
+                datetime(2026, 3, 29, 1, 15, 0, tzinfo=STOCKHOLM),
+                is_single_hour_behind=False,
+                jitter_seconds=0,
+            ),
+            timedelta(hours=1),
+        )
+        # DST fall-back (2026-10-25 02:15+02:00 -> 02:15+01:00 -> 03:15+01:00)
+        self.assertEqual(
+            stats_mod.compute_next_statistics_update_interval(
+                datetime(2026, 10, 25, 2, 15, 0, fold=0, tzinfo=STOCKHOLM),
+                is_single_hour_behind=False,
+                jitter_seconds=0,
+            ),
+            timedelta(hours=1),
+        )
+        self.assertEqual(
+            stats_mod.compute_next_statistics_update_interval(
+                datetime(2026, 10, 25, 2, 15, 0, fold=1, tzinfo=STOCKHOLM),
+                is_single_hour_behind=False,
+                jitter_seconds=0,
+            ),
+            timedelta(hours=1),
+        )
 
     def test_extract_hourly_sums_window_selection_and_gap_detection(self) -> None:
         self.assertEqual(stats_mod.RECONCILE_LOOKBACK_DAYS, 7)
@@ -836,6 +963,297 @@ class TestStatisticsCoordinator(unittest.TestCase):
         )
         with self.assertRaises(UpdateFailed):
             asyncio.run(coord._async_update_data())
+
+    def test_clock_aligned_polling_and_single_hour_behind_retry(self) -> None:
+        hass = HomeAssistant()
+        facility_id = "42"
+        jitter = stats_mod.compute_poll_jitter_seconds(facility_id)
+        consumption_id = "greenely_energy:42_electricity_consumption"
+        cost_id = "greenely_energy:42_electricity_cost"
+
+        def make_hourly_rows(start_local: datetime, end_local: datetime) -> list[dict]:
+            rows = []
+            running = 10.0
+            cur_utc = start_local.astimezone(UTC)
+            end_utc = end_local.astimezone(UTC)
+            while cur_utc <= end_utc:
+                running = round(running + 1.0, 6)
+                rows.append({"start": cur_utc, "sum": running})
+                cur_utc += timedelta(hours=1)
+            return rows
+
+        # 1. Caught-up poll at 16:15 -> targets 17:15 + jitter
+        now_1615 = datetime(2026, 12, 9, 16, 15, 0, tzinfo=STOCKHOLM)
+        stored_1500 = make_hourly_rows(
+            datetime(2026, 12, 8, 0, 0, tzinfo=STOCKHOLM),
+            datetime(2026, 12, 9, 15, 0, tzinfo=STOCKHOLM),
+        )
+        api = MagicMock()
+        coord = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass, api=api, facility_id=facility_id, backfill_days=7
+        )
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=now_1615),
+            patch.object(
+                coord_mod,
+                "get_last_statistics",
+                side_effect=[
+                    {consumption_id: [stored_1500[-1]]},
+                    {cost_id: [stored_1500[-1]]},
+                ],
+            ),
+            patch.object(
+                coord_mod,
+                "statistics_during_period",
+                side_effect=[
+                    {consumption_id: stored_1500},
+                    {consumption_id: [{"change": 24.0}]},
+                    {cost_id: stored_1500},
+                ],
+            ),
+            patch.object(coord_mod, "async_add_external_statistics"),
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertEqual(coord.update_interval, timedelta(hours=1, seconds=jitter))
+
+        # 2. At 16:15, 14:00 is stored and 15:00 is missing (null/incomplete) -> 16:35 + jitter
+        stored_1400 = make_hourly_rows(
+            datetime(2026, 12, 8, 0, 0, tzinfo=STOCKHOLM),
+            datetime(2026, 12, 9, 14, 0, tzinfo=STOCKHOLM),
+        )
+        api.get_hourly_usage.return_value = {
+            "0": {"localtime": "2026-12-09 14:00", "usage": 1000},
+            "1": {"localtime": "2026-12-09 15:00", "usage": None},
+        }
+        api.get_hourly_cost.return_value = {
+            "0": {"localtime": "2026-12-09 14:00", "cost": 100000},
+            "1": {"localtime": "2026-12-09 15:00", "cost": 100000, "is_complete": False},
+        }
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=now_1615),
+            patch.object(
+                coord_mod,
+                "get_last_statistics",
+                side_effect=[
+                    {consumption_id: [stored_1400[-1]]},
+                    {cost_id: [stored_1400[-1]]},
+                ],
+            ),
+            patch.object(
+                coord_mod,
+                "statistics_during_period",
+                side_effect=[
+                    {consumption_id: stored_1400},
+                    {consumption_id: [{"change": 24.0}]},
+                    {cost_id: stored_1400},
+                ],
+            ),
+            patch.object(coord_mod, "async_add_external_statistics"),
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertEqual(coord.update_interval, timedelta(minutes=20, seconds=jitter))
+
+        # 3a. Follow-up poll at 16:35 when 15:00 arrives -> 17:15 + jitter
+        now_1635 = datetime(2026, 12, 9, 16, 35, 0, tzinfo=STOCKHOLM)
+        api.get_hourly_usage.return_value = {
+            "0": {"localtime": "2026-12-09 14:00", "usage": 1000},
+            "1": {"localtime": "2026-12-09 15:00", "usage": 1200},
+        }
+        api.get_hourly_cost.return_value = {
+            "0": {"localtime": "2026-12-09 14:00", "cost": 100000},
+            "1": {"localtime": "2026-12-09 15:00", "cost": 120000},
+        }
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=now_1635),
+            patch.object(
+                coord_mod,
+                "get_last_statistics",
+                side_effect=[
+                    {consumption_id: [stored_1400[-1]]},
+                    {cost_id: [stored_1400[-1]]},
+                ],
+            ),
+            patch.object(
+                coord_mod,
+                "statistics_during_period",
+                side_effect=[
+                    {consumption_id: stored_1400},
+                    {consumption_id: [{"change": 24.0}]},
+                    {cost_id: stored_1400},
+                ],
+            ),
+            patch.object(coord_mod, "async_add_external_statistics"),
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertEqual(coord.update_interval, timedelta(minutes=40, seconds=jitter))
+
+        # 3b. Follow-up poll at 16:35 when 15:00 is STILL missing -> 17:15 + jitter (no second retry)
+        api.get_hourly_usage.return_value = {
+            "0": {"localtime": "2026-12-09 14:00", "usage": 1000},
+        }
+        api.get_hourly_cost.return_value = {
+            "0": {"localtime": "2026-12-09 14:00", "cost": 100000},
+        }
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=now_1635),
+            patch.object(
+                coord_mod,
+                "get_last_statistics",
+                side_effect=[
+                    {consumption_id: [stored_1400[-1]]},
+                    {cost_id: [stored_1400[-1]]},
+                ],
+            ),
+            patch.object(
+                coord_mod,
+                "statistics_during_period",
+                side_effect=[
+                    {consumption_id: stored_1400},
+                    {consumption_id: [{"change": 24.0}]},
+                    {cost_id: stored_1400},
+                ],
+            ),
+            patch.object(coord_mod, "async_add_external_statistics"),
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertEqual(coord.update_interval, timedelta(minutes=40, seconds=jitter))
+
+        # 4. Early boot/reload at 16:03 when 14:00 is stored and 15:00 is missing -> 16:15 + jitter
+        now_1603 = datetime(2026, 12, 9, 16, 3, 0, tzinfo=STOCKHOLM)
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=now_1603),
+            patch.object(
+                coord_mod,
+                "get_last_statistics",
+                side_effect=[
+                    {consumption_id: [stored_1400[-1]]},
+                    {cost_id: [stored_1400[-1]]},
+                ],
+            ),
+            patch.object(
+                coord_mod,
+                "statistics_during_period",
+                side_effect=[
+                    {consumption_id: stored_1400},
+                    {consumption_id: [{"change": 24.0}]},
+                    {cost_id: stored_1400},
+                ],
+            ),
+            patch.object(coord_mod, "async_add_external_statistics"),
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertEqual(coord.update_interval, timedelta(minutes=12, seconds=jitter))
+
+        # 5. DSO-delayed account (latest stored hour > 2h old, e.g. yesterday) -> 17:15 + jitter
+        stored_yesterday = make_hourly_rows(
+            datetime(2026, 12, 8, 0, 0, tzinfo=STOCKHOLM),
+            datetime(2026, 12, 8, 23, 0, tzinfo=STOCKHOLM),
+        )
+        api.get_hourly_usage.return_value = {}
+        api.get_hourly_cost.return_value = {}
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=now_1615),
+            patch.object(
+                coord_mod,
+                "get_last_statistics",
+                side_effect=[
+                    {consumption_id: [stored_yesterday[-1]]},
+                    {cost_id: [stored_yesterday[-1]]},
+                ],
+            ),
+            patch.object(
+                coord_mod,
+                "statistics_during_period",
+                side_effect=[
+                    {consumption_id: stored_yesterday},
+                    {consumption_id: [{"change": 24.0}]},
+                    {cost_id: stored_yesterday},
+                ],
+            ),
+            patch.object(coord_mod, "async_add_external_statistics"),
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertEqual(coord.update_interval, timedelta(hours=1, seconds=jitter))
+
+        # 6a. Consumption caught up (15:00) while cost is 1h behind (14:00) -> 16:35 + jitter
+        api.get_hourly_usage.reset_mock()
+        api.get_hourly_cost.return_value = {
+            "0": {"localtime": "2026-12-09 14:00", "cost": 100000},
+        }
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=now_1615),
+            patch.object(
+                coord_mod,
+                "get_last_statistics",
+                side_effect=[
+                    {consumption_id: [stored_1500[-1]]},
+                    {cost_id: [stored_1400[-1]]},
+                ],
+            ),
+            patch.object(
+                coord_mod,
+                "statistics_during_period",
+                side_effect=[
+                    {consumption_id: stored_1500},
+                    {consumption_id: [{"change": 24.0}]},
+                    {cost_id: stored_1400},
+                ],
+            ),
+            patch.object(coord_mod, "async_add_external_statistics"),
+        ):
+            asyncio.run(coord.async_refresh())
+        api.get_hourly_usage.assert_not_called()
+        self.assertEqual(coord.update_interval, timedelta(minutes=20, seconds=jitter))
+
+        # 6b. Consumption caught up while cost fetch fails -> 17:15 + jitter (no retry)
+        api.get_hourly_cost.return_value = None
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=now_1615),
+            patch.object(
+                coord_mod,
+                "get_last_statistics",
+                side_effect=[
+                    {consumption_id: [stored_1500[-1]]},
+                    {cost_id: [stored_1400[-1]]},
+                ],
+            ),
+            patch.object(
+                coord_mod,
+                "statistics_during_period",
+                side_effect=[
+                    {consumption_id: stored_1500},
+                    {consumption_id: [{"change": 24.0}]},
+                    {cost_id: stored_1400},
+                ],
+            ),
+            patch.object(coord_mod, "async_add_external_statistics"),
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertEqual(coord.update_interval, timedelta(hours=1, seconds=jitter))
+
+        # 7a. Initial backfill ending at 14:00 (two_hours_ago_utc) -> 16:35 + jitter
+        api.get_hourly_usage.return_value = {
+            "0": {"localtime": "2026-12-09 14:00", "usage": 1000},
+        }
+        api.get_hourly_cost.return_value = {}
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=now_1615),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics"),
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertEqual(coord.update_interval, timedelta(minutes=20, seconds=jitter))
+
+        # 7b. Empty initial backfill (no finalized entries) -> 17:15 + jitter
+        api.get_hourly_usage.return_value = {}
+        api.get_hourly_cost.return_value = {}
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=now_1615),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics"),
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertEqual(coord.update_interval, timedelta(hours=1, seconds=jitter))
 
 
 if __name__ == "__main__":

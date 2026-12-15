@@ -23,7 +23,9 @@ class TestIntegrationMetadata(unittest.TestCase):
         self.assertEqual(keys[2:], sorted(keys[2:]))
         self.assertEqual(manifest["domain"], "greenely_energy")
         self.assertEqual(manifest["name"], "Greenely Energy")
-        self.assertRegex(manifest["version"], r"^\d+\.\d+\.\d+$")
+        self.assertRegex(
+            manifest["version"], r"^\d+\.\d+\.\d+(?:-(?:alpha|beta|rc)\.\d+)?$"
+        )
         self.assertNotIn("translations", manifest)
         self.assertFalse((comp_dir / "strings.json").exists())
 
