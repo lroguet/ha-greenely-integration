@@ -5,7 +5,7 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [Unreleased]
+## [1.3.4-beta.4] - 2026-12-16
 
 ### Changed
 - Named each facility's service device after its config entry title (for example, `Greenely Energy (Storgatan 1)`) and added `model` and `configuration_url` to `DeviceInfo` so multi-facility setups have distinct devices out of the box.
