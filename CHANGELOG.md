@@ -5,57 +5,32 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.3.4-beta.4] - 2026-12-16
-
-### Changed
-- Named each facility's service device after its config entry title (for example, `Greenely Energy (Storgatan 1)`) and added `model` and `configuration_url` to `DeviceInfo` so multi-facility setups have distinct devices out of the box.
-- Exposed public `diagnostics_summary()` methods on both coordinators, included `current_month` and `quarter_hourly_previous_day_count`, and redacted `title`, `unique_id`, and `facility_id` across the entire diagnostics payload.
-- Made facility selection dropdown labels language-neutral (`★` for the primary facility) and used a clean `—` fallback placeholder when reauthenticating/reconfiguring legacy entries without a stored facility ID.
-- Expanded `README.md` with dedicated Home Assistant Quality Scale Gold documentation sections (Use cases, Supported regions & scope, Supported entities/statistics/actions, Examples with inline YAML, Data updates, Known limitations, Troubleshooting, Diagnostics, and Reconfiguration).
-
-### Fixed
-- Defined `_unrecorded_attributes` as a class attribute on `GreenelyPricesSensor` instead of an instance attribute in `__init__` so Home Assistant Core's `Entity.__init_subclass__` properly excludes `current_day`, `next_day`, and `previous_day` from recorder history.
-
-## [1.3.4-beta.3] - 2026-12-15
+## [1.3.4] - 2026-12-20
 
 ### Added
-- Diagnostics download (`diagnostics.py`) with automatic redaction of credentials and PII.
-- Icon translations (`icons.json`) with per-state icons for relative price level sensors and a service icon for `greenely_energy.get_prices`.
-- Reconfiguration flow (`async_step_reconfigure`) to update Greenely credentials from the UI without waiting for authentication failure, with email/facility placeholders in reauth and reconfigure prompts.
-- Translations for all setup/coordinator exceptions and custom sensor attributes (`en`, `fi`, `sv`), plus `"connectivity": ["cloud"]` in `manifest.json`.
-- Project tooling config (`pyproject.toml`) and Ruff linting / coverage gate in GitHub Actions workflows.
+- **Home Assistant Quality Scale Silver & Gold tier compliance**:
+  - Diagnostics download (`diagnostics.py`) with automatic redaction of credentials, street/zip code, entry title, unique ID, and facility ID, backed by public `diagnostics_summary()` methods on both coordinators.
+  - Icon translations (`icons.json`) with per-state icons for relative price level sensors and a service icon for `greenely_energy.get_prices`.
+  - Reconfiguration flow (`async_step_reconfigure`) to update Greenely credentials proactively from the UI, with email/facility placeholders in both reauthentication and reconfiguration dialogs.
+  - Full translations across English (`en`), Swedish (`sv`), and Finnish (`fi`) for all setup/coordinator/service exceptions and custom sensor attributes, plus `"connectivity": ["cloud"]` in `manifest.json`.
+  - Comprehensive Gold-tier documentation in `README.md` (Use cases, Supported regions & scope, Supported entities/statistics/actions, Examples with inline YAML, Data updates, Known limitations, Troubleshooting, Diagnostics, and Reconfiguration).
+- Project tooling config (`pyproject.toml`) and Ruff linting + 95% branch coverage gate in GitHub Actions workflows (92 unit tests with 100% statement and branch coverage).
 
 ### Changed
 - Migrated `GreenelyApi` to native `async` using Home Assistant's injected `httpx.AsyncClient` and `asyncio.Lock`.
-- Refactored price and price-level sensors onto `SensorEntityDescription` with `suggested_display_precision`, extracted coordinator outage/fetch helpers, and consolidated shared constants in `const.py`.
-- Automatically remove orphaned entity registry entries when `prices` or `energy_statistics` options are disabled on reload.
+- Aligned `GreenelyStatisticsCoordinator` hourly Long-Term Statistics polling to `:15` past each UTC hour with deterministic per-facility jitter (`0–119 s`), plus a single `:35` (+ jitter) fallback retry when a series is exactly one completed hour behind.
+- Named each facility's service device after its config entry title (for example, `Greenely Energy (Storgatan 1)`) and added `model` and `configuration_url` to `DeviceInfo` so multi-facility setups have distinct devices out of the box.
+- Refactored price and price-level sensors onto `SensorEntityDescription` with `suggested_display_precision`, defined `PARALLEL_UPDATES = 0`, downgraded per-request API error logs to `DEBUG` with single-shot outage warning and recovery `INFO` logging, and automatically removed orphaned entity registry entries when `prices` or `energy_statistics` options are disabled.
+- Made facility selection dropdown labels language-neutral (`★` for the primary facility) and used a clean `—` fallback placeholder when reauthenticating/reconfiguring legacy entries without a stored facility ID.
 - Relaxed minimum Home Assistant version in `hacs.json` to `2026.11.0`.
 
 ### Fixed
-- Prevented pending initial Long-Term Statistics backfills from triggering a shorter 7-day backfill that resets cumulative sums before recorder commits, and guarded `extract_last_stat()` against null/invalid `sum` values.
-- Replaced naive timestamp shifting with PEP 495 DST disambiguation across statistics, spot prices, and service slot synthesis, fixing spring-forward +1h cascades and non-epoch fall-back lookups.
-- Removed eager top-level `ensure_auth()` calls from coordinators so cached spot prices and up-to-date statistics survive JWT expiry during outages, and protected cached schedules from empty `{"data": {}}` responses, boundary-crossing races, and stale `current_month` values across month rollovers.
-- Evaluated Nord Pool `13:00` day-ahead publication in `Europe/Stockholm` (CET/CEST) and checked exact DST day lengths (`23`/`24`/`25` hours) in `is_complete_day()`.
-- Kept `GreenelyPricesCoordinator` polling active for `greenely_energy.get_prices` even when all price sensors are disabled, shut down coordinators if platform setup fails, and allowed translated `ServiceValidationError` checks to execute for `get_prices`.
-- Hardened API token/header concurrency, JWT whitespace stripping, `"data"` key validation, HTTP `400`/`422`-only hourly cost fallback, URL encoding for facility IDs, IEEE 754 price-level ratio consistency, and config/reauth/options edge cases.
-
-## [1.3.4-beta.2] - 2026-12-15
-
-### Changed
-- Satisfied Home Assistant Integration Quality Scale **Silver** tier requirements: defined `PARALLEL_UPDATES = 0` on the sensor platform, downgraded per-request API error logs to `DEBUG` with single-shot outage warning and recovery `INFO` logging in both coordinators, removed unused `GreenelyApi.check_auth()` and `GreenelyApi.login()` wrappers, documented setup parameters in `README.md`, and reached 100% statement and branch test coverage (85 unit tests).
-
-### Fixed
-- Reset dynamically shortened coordinator `update_interval` values on outage `UpdateFailed` errors (15 minutes for spot prices; clock-aligned next-hour `:15 + jitter` for statistics) to prevent tight retry loops during Greenely API outages.
-- Removed the implicit `/v1/facilities/` fetch from `GreenelyApi._login_unlocked()`, preventing a potential `RecursionError` on `401`/`403` facility responses and eliminating duplicate facility requests during setup and config flow.
-- Hardened Greenely API JSON parsing against non-JSON HTTP 200 responses, unexpected payload shapes, and missing/empty JWT tokens; accepted empty/list `"data"` payloads on hourly and monthly endpoints; stripped stale `Authorization` headers from `/v1/login` requests; and guarded non-numeric `"cost"` values in `calculate_monthly_cost()`.
-- Preserved cached spot-price sensors when `get_monthly_cost()` raises `GreenelyConnectionError`, and prevented duplicate outage refreshes from `_handle_price_boundary()` while the coordinator's retry timer is already active.
-- Avoided repeating full 365-day chunked backfills and `INFO` log spam on every hourly poll when a statistics series (such as cost on unsupported plans) returns empty history, falling back to a bounded recent lookback window once an initial backfill completes.
-
-## [1.3.4-beta.1] - 2026-12-15
-
-### Changed
-- Aligned `GreenelyStatisticsCoordinator` hourly electricity consumption and cost Long-Term Statistics polling to `:15` past each UTC hour with deterministic per-facility jitter (`0–119 s`, DST-safe) instead of drifting relative to Home Assistant startup time.
-- Added a single fallback retry at `:35` past the hour (+ same jitter) when a synced series is exactly one completed hour behind (`current_hour - 2h`), catching delayed Greenely hourly finalizations promptly without adding extra API calls for DSO-delayed accounts.
+- Defined `_unrecorded_attributes` as a class attribute on `GreenelyPricesSensor` instead of an instance attribute in `__init__` so Home Assistant Core's `Entity.__init_subclass__` properly excludes `current_day`, `next_day`, and `previous_day` from recorder history.
+- Prevented pending initial Long-Term Statistics backfills from triggering a shorter 7-day backfill that resets cumulative sums before recorder commits, guarded `extract_last_stat()` against invalid `sum` values, and avoided repeating full 365-day backfills / `INFO` log spam when a statistics series returns empty history.
+- Replaced naive timestamp shifting with PEP 495 DST disambiguation across statistics, spot prices, and service slot synthesis, evaluated Nord Pool `13:00` day-ahead publication in `Europe/Stockholm` (CET/CEST), and checked exact DST day lengths (`23`/`24`/`25` hours) in `is_complete_day()`.
+- Removed eager top-level `ensure_auth()` calls and implicit `/v1/facilities/` login fetches (preventing potential `RecursionError` and duplicate requests), reset shortened coordinator `update_interval` values on outage failures, and preserved cached spot prices across transient spot/monthly-cost outages, empty `{"data": {}}` responses, boundary races, and month rollovers.
+- Kept `GreenelyPricesCoordinator` polling active for `greenely_energy.get_prices` even when all price sensors are disabled, shut down coordinators cleanly if platform setup fails, and allowed translated `ServiceValidationError` checks to execute for `get_prices`.
+- Hardened API JSON parsing, token/header concurrency, JWT whitespace stripping, `"data"` key and list/dict payload validation, HTTP `400`/`422`-only hourly cost fallback, URL encoding for facility IDs, IEEE 754 price-level ratio consistency, and config/reauth/options edge cases.
 
 ## [1.3.3] - 2026-12-08
 
