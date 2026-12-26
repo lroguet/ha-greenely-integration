@@ -43,6 +43,7 @@ from .const import (
     DOMAIN,
     GREENELY_ENERGY_STATISTICS,
     GREENELY_FACILITY_ID,
+    GREENELY_FACILITY_TIMEZONE,
     GREENELY_PRICES,
     GREENELY_STATISTICS_BACKFILL_DAYS,
     MAX_STATISTICS_BACKFILL_DAYS,
@@ -93,6 +94,14 @@ def format_entry_title(facility: dict[str, Any]) -> str:
     if street:
         return f"Greenely Energy ({street})"
     return f"Greenely Energy Facility {facility_id}"
+
+
+def _extract_facility_timezone(facility: dict[str, Any]) -> str | None:
+    """Extract a non-empty IANA timezone name from a Greenely facility payload."""
+    raw_tz = facility.get("timezone")
+    if isinstance(raw_tz, str) and raw_tz.strip():
+        return raw_tz.strip()
+    return None
 
 
 def _resolve_entry_facility_id(entry: ConfigEntry) -> Any:
@@ -236,13 +245,17 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
                     if selected_id.isascii() and selected_id.isdigit()
                     else selected_id
                 )
+                entry_data: dict[str, Any] = {
+                    CONF_EMAIL: self._email,
+                    CONF_PASSWORD: self._password,
+                    GREENELY_FACILITY_ID: stored_facility_id,
+                }
+                facility_timezone = _extract_facility_timezone(facility)
+                if facility_timezone is not None:
+                    entry_data[GREENELY_FACILITY_TIMEZONE] = facility_timezone
                 return self.async_create_entry(
                     title=format_entry_title(facility),
-                    data={
-                        CONF_EMAIL: self._email,
-                        CONF_PASSWORD: self._password,
-                        GREENELY_FACILITY_ID: stored_facility_id,
-                    },
+                    data=entry_data,
                     options={
                         GREENELY_ENERGY_STATISTICS: True,
                         GREENELY_STATISTICS_BACKFILL_DAYS: DEFAULT_STATISTICS_BACKFILL_DAYS,

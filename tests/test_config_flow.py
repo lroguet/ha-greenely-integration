@@ -533,6 +533,48 @@ class TestConfigFlow(unittest.TestCase):
         defaults = {m.schema: m.default for m in form["data_schema"]}
         self.assertFalse(defaults["prices"])
 
+    def test_step_facility_persists_valid_facility_timezone(self) -> None:
+        flow = cf_mod.GreenelyConfigFlow()
+        flow.hass = HomeAssistant()
+        fake_api = _make_fake_api(
+            facilities=[
+                {
+                    "id": 701,
+                    "street": "Mannerheimintie 1",
+                    "city": "Helsinki",
+                    "timezone": "  Europe/Helsinki  ",
+                    "is_primary": True,
+                },
+                {
+                    "id": 702,
+                    "street": "Blank TZ",
+                    "timezone": "   ",
+                    "is_primary": False,
+                },
+                {
+                    "id": 703,
+                    "street": "Non-String TZ",
+                    "timezone": 123,
+                    "is_primary": False,
+                },
+            ]
+        )
+        with patch.object(cf_mod, "GreenelyApi", return_value=fake_api):
+            asyncio.run(
+                flow.async_step_user(
+                    {"email": "user@example.fi", "password": "secret"}
+                )
+            )
+        res_fi = asyncio.run(flow.async_step_facility({"facility_id": "701"}))
+        self.assertEqual(res_fi["type"], "create_entry")
+        self.assertEqual(res_fi["data"]["facility_timezone"], "Europe/Helsinki")
+
+        res_blank = asyncio.run(flow.async_step_facility({"facility_id": "702"}))
+        self.assertNotIn("facility_timezone", res_blank["data"])
+
+        res_non_str = asyncio.run(flow.async_step_facility({"facility_id": "703"}))
+        self.assertNotIn("facility_timezone", res_non_str["data"])
+
 
 if __name__ == "__main__":
     unittest.main()

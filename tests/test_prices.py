@@ -10,9 +10,9 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 try:
-    from tests.common import STOCKHOLM, install_ha_stubs
+    from tests.common import HELSINKI, STOCKHOLM, install_ha_stubs
 except ModuleNotFoundError:
-    from common import STOCKHOLM, install_ha_stubs
+    from common import HELSINKI, STOCKHOLM, install_ha_stubs
 
 install_ha_stubs()
 
@@ -1470,6 +1470,95 @@ class TestPricesCoordinator(unittest.TestCase):
             crossed = asyncio.run(cross_coord.async_refresh())
         self.assertIsNone(crossed.current_month)
         self.assertEqual(crossed.current_day[0]["date"], "2026-12-01")
+
+    def test_cross_border_facility_timezone_and_helsinki_midnight_day_ahead_window(
+        self,
+    ) -> None:
+        # 1. Helsinki 00:05 EET == previous day 23:05 CET: must NOT trigger day-ahead retries
+        now_fi_midnight = datetime(2026, 12, 6, 0, 5, tzinfo=HELSINKI)
+        self.assertFalse(prices_mod.is_day_ahead_window(now_fi_midnight))
+        self.assertEqual(
+            prices_mod.compute_next_prices_update_interval(
+                now_fi_midnight,
+                has_current_day=True,
+                has_next_day=False,
+            ),
+            timedelta(hours=1),
+        )
+        # 13:59:59 EET (12:59:59 CET) -> still before 13:00 CET, clamps to MIN_DYNAMIC_UPDATE_INTERVAL (30s)
+        self.assertEqual(
+            prices_mod.compute_next_prices_update_interval(
+                datetime(2026, 12, 6, 13, 59, 59, tzinfo=HELSINKI),
+                has_current_day=True,
+                has_next_day=False,
+            ),
+            timedelta(seconds=30),
+        )
+
+        # 2. Cross-border setup: HA runs in Europe/Stockholm (or UTC), facility is Europe/Helsinki.
+        # At 2026-12-05 14:15 EET (13:15 CET / 12:15 UTC), Greenely returns full EET days for Dec 4..6.
+        hass = HomeAssistant()
+        api = MagicMock()
+        api.async_get_spot_price = AsyncMock(
+            return_value={
+                "data": {
+                    **_make_epoch_day_spot_payload(
+                        date(2026, 12, 4), tz=HELSINKI, base_price=80000
+                    ),
+                    **_make_epoch_day_spot_payload(
+                        date(2026, 12, 5), tz=HELSINKI, base_price=100000
+                    ),
+                    **_make_epoch_day_spot_payload(
+                        date(2026, 12, 6), tz=HELSINKI, base_price=120000
+                    ),
+                }
+            }
+        )
+        api.async_get_monthly_cost = AsyncMock(return_value={"0": {"cost": 10000000}})
+        coord = coord_mod.GreenelyPricesCoordinator(
+            hass, api, "701", facility_tz=HELSINKI
+        )
+
+        fixed_utc = datetime(2026, 12, 5, 12, 15, tzinfo=UTC)  # 13:15 CET, 14:15 EET
+        with (
+            patch.object(coord_mod.dt_util, "get_default_time_zone", return_value=UTC),
+            patch.object(
+                coord_mod.dt_util,
+                "now",
+                side_effect=lambda tz=None: fixed_utc.astimezone(tz or UTC),
+            ),
+        ):
+            data = asyncio.run(coord.async_refresh())
+
+        # API queried using Helsinki date; next_day has all 24 EET hours -> 1h interval (no 15m storm)
+        api.async_get_spot_price.assert_awaited_once_with(date(2026, 12, 5))
+        self.assertEqual(len(data.current_day), 24)
+        self.assertEqual(len(data.next_day), 24)
+        self.assertEqual(
+            data.hourly_slots_next_day[0].start.isoformat(),
+            "2026-12-06T00:00:00+02:00",
+        )
+        self.assertEqual(coord.update_interval, timedelta(hours=1))
+
+        # 3. At 2026-12-05 22:00:01 UTC (23:00:01 CET / 2026-12-06 00:00:01 EET):
+        # _handle_price_boundary rolls over at Helsinki midnight even though HA is still Dec 5!
+        midnight_fi_utc = datetime(2026, 12, 5, 22, 0, 1, tzinfo=UTC)
+        with (
+            patch.object(
+                coord_mod.dt_util, "get_default_time_zone", return_value=STOCKHOLM
+            ),
+            patch.object(
+                coord_mod.dt_util,
+                "now",
+                side_effect=lambda tz=None: midnight_fi_utc.astimezone(tz or STOCKHOLM),
+            ),
+        ):
+            coord._handle_price_boundary(midnight_fi_utc)
+
+        self.assertEqual(coord.data.current_day[0]["date"], "2026-12-06")
+        self.assertEqual(coord.data.current_price, 1.2)
+        self.assertEqual(coord.data.previous_day[0]["date"], "2026-12-05")
+        self.assertEqual(coord.data.next_day, [])
 
 
 if __name__ == "__main__":

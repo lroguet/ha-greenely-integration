@@ -9,9 +9,9 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 try:
-    from tests.common import install_ha_stubs
+    from tests.common import HELSINKI, STOCKHOLM, install_ha_stubs
 except ModuleNotFoundError:
-    from common import install_ha_stubs
+    from common import HELSINKI, STOCKHOLM, install_ha_stubs
 
 install_ha_stubs()
 
@@ -29,6 +29,7 @@ def _make_fake_api() -> MagicMock:
     fake_api = MagicMock()
     fake_api.async_ensure_auth = AsyncMock()
     fake_api.async_get_facility_id = AsyncMock(return_value="1234")
+    fake_api.async_get_facility_ids = AsyncMock(return_value=[])
     fake_api.async_get_hourly_usage = AsyncMock(return_value={})
     fake_api.async_get_hourly_cost = AsyncMock(return_value={})
     fake_api.async_get_spot_price = AsyncMock(return_value={"data": {}})
@@ -441,6 +442,154 @@ class TestInit(unittest.TestCase):
             self.assertRaises(RuntimeError),
         ):
             asyncio.run(init_mod.async_setup_entry(hass, disabled_entry))
+
+    def test_setup_entry_resolves_backfills_and_falls_back_facility_timezone(
+        self,
+    ) -> None:
+        def _make_entry(data: dict, options: dict | None = None):
+            return types.SimpleNamespace(
+                entry_id="entry_tz",
+                data=dict(data),
+                options=dict(
+                    options
+                    if options is not None
+                    else {"energy_statistics": True, "prices": True}
+                ),
+                runtime_data=None,
+                async_on_unload=lambda cb: None,
+                add_update_listener=lambda cb: (lambda: None),
+            )
+
+        # 1. Configured facility_timezone is used directly without calling async_get_facility_ids
+        hass = HomeAssistant()
+        hass.config_entries = MagicMock()
+        hass.config_entries.async_forward_entry_setups = AsyncMock()
+        entry_stored = _make_entry(
+            {
+                "email": "a@b.fi",
+                "password": "pw",
+                "facility_id": 701,
+                "facility_timezone": "Europe/Helsinki",
+            }
+        )
+        fake_api = _make_fake_api()
+        with (
+            patch.object(init_mod, "GreenelyApi", return_value=fake_api),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "statistics_during_period", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics"),
+        ):
+            ok = asyncio.run(init_mod.async_setup_entry(hass, entry_stored))
+        self.assertTrue(ok)
+        fake_api.async_get_facility_ids.assert_not_awaited()
+        hass.config_entries.async_update_entry.assert_not_called()
+        self.assertEqual(entry_stored.runtime_data.facility_timezone, "Europe/Helsinki")
+        self.assertEqual(
+            entry_stored.runtime_data.prices_coordinator.facility_tz, HELSINKI
+        )
+        self.assertEqual(
+            entry_stored.runtime_data.statistics_coordinator.facility_tz, HELSINKI
+        )
+
+        # 2. Legacy entry without facility_timezone backfills from API and persists to entry.data
+        hass_legacy = HomeAssistant()
+        hass_legacy.config_entries = MagicMock()
+        hass_legacy.config_entries.async_forward_entry_setups = AsyncMock()
+        entry_legacy = _make_entry(
+            {"email": "a@b.fi", "password": "pw", "facility_id": 701},
+            options={"energy_statistics": False, "prices": False},
+        )
+        legacy_api = _make_fake_api()
+        legacy_api.async_get_facility_ids.return_value = [
+            "ignored_non_dict",
+            {"id": 999, "timezone": "Europe/Stockholm"},
+            {"id": 701, "timezone": "Europe/Helsinki"},
+        ]
+        with patch.object(init_mod, "GreenelyApi", return_value=legacy_api):
+            ok = asyncio.run(init_mod.async_setup_entry(hass_legacy, entry_legacy))
+        self.assertTrue(ok)
+        legacy_api.async_get_facility_ids.assert_awaited_once_with()
+        hass_legacy.config_entries.async_update_entry.assert_called_once_with(
+            entry_legacy,
+            data={
+                "email": "a@b.fi",
+                "password": "pw",
+                "facility_id": 701,
+                "facility_timezone": "Europe/Helsinki",
+            },
+        )
+        self.assertEqual(entry_legacy.runtime_data.facility_timezone, "Europe/Helsinki")
+
+        # 3. Invalid stored timezone falls back to HA default timezone and logs warning
+        hass_bad_stored = HomeAssistant()
+        hass_bad_stored.config_entries = MagicMock()
+        hass_bad_stored.config_entries.async_forward_entry_setups = AsyncMock()
+        entry_bad_stored = _make_entry(
+            {
+                "email": "a@b.se",
+                "password": "pw",
+                "facility_id": 701,
+                "facility_timezone": "Invalid/Zone",
+            },
+            options={"energy_statistics": False, "prices": True},
+        )
+        bad_stored_api = _make_fake_api()
+        with (
+            patch.object(init_mod, "GreenelyApi", return_value=bad_stored_api),
+            self.assertLogs(
+                "custom_components.greenely_energy", level="WARNING"
+            ) as cm_warn,
+        ):
+            ok = asyncio.run(
+                init_mod.async_setup_entry(hass_bad_stored, entry_bad_stored)
+            )
+        self.assertTrue(ok)
+        self.assertIsNone(entry_bad_stored.runtime_data.facility_timezone)
+        self.assertEqual(
+            entry_bad_stored.runtime_data.prices_coordinator.facility_tz, STOCKHOLM
+        )
+        self.assertTrue(any("Invalid/Zone" in m for m in cm_warn.output))
+
+        # 4. Connection error, unmatched facility, or invalid API timezone during optional backfill falls back cleanly
+        for side_effect, api_facilities in (
+            (api_mod.GreenelyConnectionError("temporary"), None),
+            (None, None),
+            (None, [{"id": 999, "timezone": "Europe/Stockholm"}]),
+            (None, [{"id": 701, "timezone": "Not/A_Real_Zone"}]),
+            (None, [{"id": 701, "timezone": None}]),
+        ):
+            hass_fb = HomeAssistant()
+            hass_fb.config_entries = MagicMock()
+            hass_fb.config_entries.async_forward_entry_setups = AsyncMock()
+            entry_fb = _make_entry(
+                {"email": "a@b.se", "password": "pw", "facility_id": 701},
+                options={"energy_statistics": False, "prices": False},
+            )
+            fb_api = _make_fake_api()
+            fb_api.async_get_facility_ids.side_effect = side_effect
+            fb_api.async_get_facility_ids.return_value = api_facilities
+            with patch.object(init_mod, "GreenelyApi", return_value=fb_api):
+                ok = asyncio.run(init_mod.async_setup_entry(hass_fb, entry_fb))
+            self.assertTrue(ok)
+            self.assertIsNone(entry_fb.runtime_data.facility_timezone)
+            hass_fb.config_entries.async_update_entry.assert_not_called()
+
+        # 5. Auth error during timezone backfill triggers ConfigEntryAuthFailed
+        hass_auth_tz = HomeAssistant()
+        entry_auth_tz = _make_entry(
+            {"email": "a@b.se", "password": "pw", "facility_id": 701},
+            options={"energy_statistics": False, "prices": False},
+        )
+        auth_tz_api = _make_fake_api()
+        auth_tz_api.async_get_facility_ids.side_effect = api_mod.GreenelyAuthError(
+            "expired"
+        )
+        with (
+            patch.object(init_mod, "GreenelyApi", return_value=auth_tz_api),
+            self.assertRaises(ConfigEntryAuthFailed) as auth_tz_ctx,
+        ):
+            asyncio.run(init_mod.async_setup_entry(hass_auth_tz, entry_auth_tz))
+        self.assertEqual(auth_tz_ctx.exception.translation_key, "auth_failed")
 
 
 if __name__ == "__main__":

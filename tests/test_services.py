@@ -10,9 +10,9 @@ import unittest
 from zoneinfo import ZoneInfo
 
 try:
-    from tests.common import STOCKHOLM, install_ha_stubs
+    from tests.common import HELSINKI, STOCKHOLM, install_ha_stubs
 except ModuleNotFoundError:
-    from common import STOCKHOLM, install_ha_stubs
+    from common import HELSINKI, STOCKHOLM, install_ha_stubs
 
 install_ha_stubs()
 
@@ -486,6 +486,39 @@ class TestServices(unittest.TestCase):
         )
         self.assertEqual(slots[1].end.isoformat(), "2026-10-25T02:00:00+01:00")
         self.assertEqual(slots[2].end.isoformat(), "2026-10-25T03:00:00+01:00")
+
+    def test_get_prices_uses_coordinator_facility_timezone_on_synthesis(self) -> None:
+        hass = HomeAssistant()
+        manual_data = prices_mod.GreenelyPricesData(
+            current_day=[
+                {"date": "2026-12-04", "time": "10:00", "price": 1.0, "level": "normal"}
+            ]
+        )
+        entry = _make_loaded_entry("entry_fi", prices_data=manual_data)
+        entry.runtime_data.prices_coordinator.facility_tz = HELSINKI
+        hass.config_entries._entries["entry_fi"] = entry
+        services_mod.async_setup_services(hass)
+
+        res = asyncio.run(
+            hass.services.async_call(
+                const_mod.DOMAIN,
+                services_mod.SERVICE_GET_PRICES,
+                {"resolution": "hourly", "day": "current_day"},
+                blocking=True,
+                return_response=True,
+            )
+        )
+        self.assertEqual(
+            res["prices"],
+            [
+                {
+                    "start": "2026-12-04T10:00:00+02:00",
+                    "end": "2026-12-04T11:00:00+02:00",
+                    "price": 1.0,
+                    "level": "normal",
+                }
+            ],
+        )
 
 
 if __name__ == "__main__":

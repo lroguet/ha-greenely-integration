@@ -3,6 +3,8 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from datetime import tzinfo
+import logging
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
@@ -11,6 +13,7 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.util import dt as dt_util
 
 from .api import GreenelyApi, GreenelyAuthError, GreenelyConnectionError
 from .const import (
@@ -18,11 +21,14 @@ from .const import (
     DOMAIN,
     GREENELY_ENERGY_STATISTICS,
     GREENELY_FACILITY_ID,
+    GREENELY_FACILITY_TIMEZONE,
     GREENELY_PRICES,
     GREENELY_STATISTICS_BACKFILL_DAYS,
 )
 from .coordinator import GreenelyPricesCoordinator, GreenelyStatisticsCoordinator
 from .services import async_setup_services
+
+_LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
 
@@ -44,8 +50,65 @@ class GreenelyData:
 
     api: GreenelyApi
     facility_id: str
+    facility_timezone: str | None = None
     statistics_coordinator: GreenelyStatisticsCoordinator | None = None
     prices_coordinator: GreenelyPricesCoordinator | None = None
+
+
+async def _async_resolve_facility_timezone(
+    hass: HomeAssistant,
+    entry: GreenelyConfigEntry,
+    api: GreenelyApi,
+    facility_id: str,
+) -> tuple[tzinfo, str | None]:
+    """Resolve the facility timezone from entry data or Greenely API, with HA fallback."""
+    configured_tz = entry.data.get(GREENELY_FACILITY_TIMEZONE)
+    if isinstance(configured_tz, str) and configured_tz.strip():
+        tz_name = configured_tz.strip()
+        resolved_tz = await dt_util.async_get_time_zone(tz_name)
+        if resolved_tz is not None:
+            return resolved_tz, tz_name
+        _LOGGER.warning(
+            "Invalid Greenely facility timezone %r for facility %s; falling back to Home Assistant timezone",
+            tz_name,
+            facility_id,
+        )
+        return dt_util.get_default_time_zone(), None
+
+    try:
+        facilities = await api.async_get_facility_ids()
+    except GreenelyConnectionError as err:
+        _LOGGER.debug(
+            "Unable to look up timezone for Greenely facility %s (%s); using Home Assistant timezone",
+            facility_id,
+            err,
+        )
+        return dt_util.get_default_time_zone(), None
+
+    if facilities:
+        for facility in facilities:
+            if (
+                isinstance(facility, dict)
+                and str(facility.get("id", "")).strip() == facility_id
+            ):
+                raw_tz = facility.get("timezone")
+                if isinstance(raw_tz, str) and raw_tz.strip():
+                    tz_name = raw_tz.strip()
+                    resolved_tz = await dt_util.async_get_time_zone(tz_name)
+                    if resolved_tz is not None:
+                        hass.config_entries.async_update_entry(
+                            entry,
+                            data={**entry.data, GREENELY_FACILITY_TIMEZONE: tz_name},
+                        )
+                        return resolved_tz, tz_name
+                    _LOGGER.warning(
+                        "Invalid Greenely API timezone %r for facility %s; falling back to Home Assistant timezone",
+                        tz_name,
+                        facility_id,
+                    )
+                break
+
+    return dt_util.get_default_time_zone(), None
 
 
 CONFIG_SCHEMA = cv.config_entry_only_config_schema(DOMAIN)
@@ -128,6 +191,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
 
     api.set_facility_id(facility_id)
 
+    try:
+        facility_tz, facility_timezone = await _async_resolve_facility_timezone(
+            hass, entry, api, facility_id
+        )
+    except GreenelyAuthError as err:
+        raise ConfigEntryAuthFailed(
+            translation_domain=DOMAIN,
+            translation_key="auth_failed",
+        ) from err
+
     statistics_enabled = bool(entry.options.get(GREENELY_ENERGY_STATISTICS, True))
     prices_enabled = bool(
         entry.options.get(GREENELY_PRICES, entry.data.get(GREENELY_PRICES, True))
@@ -144,6 +217,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
                 DEFAULT_STATISTICS_BACKFILL_DAYS,
             ),
             config_entry=entry,
+            facility_tz=facility_tz,
         )
         await statistics_coordinator.async_config_entry_first_refresh()
 
@@ -154,6 +228,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
             api=api,
             facility_id=facility_id,
             config_entry=entry,
+            facility_tz=facility_tz,
         )
         try:
             await prices_coordinator.async_config_entry_first_refresh()
@@ -185,6 +260,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
     entry.runtime_data = GreenelyData(
         api=api,
         facility_id=facility_id,
+        facility_timezone=facility_timezone,
         statistics_coordinator=statistics_coordinator,
         prices_coordinator=prices_coordinator,
     )

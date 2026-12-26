@@ -193,7 +193,7 @@ This integration uses **cloud polling** (`iot_class: cloud_polling`) against Gre
   - If consumption or cost is exactly one completed hour behind (the most recently ended hour is still finalizing), schedules a single fallback retry at **`:35` past the hour** (+ jitter).
   - Backfills `Statistics backfill days` in 90-day chunks on first setup; subsequent syncs reconcile a **7-day rolling lookback** to backfill delayed grid-operator readings and update revised hours, skipping API calls entirely when already caught up with no gaps.
 - **Spot prices & price levels**:
-  - Advances sensor states **locally** (zero API calls) at **`:00:01`, `:15:01`, `:30:01`, and `:45:01`** local time, including automatic midnight schedule rotation.
+  - Advances sensor states **locally** (zero API calls) at **`:00:01`, `:15:01`, `:30:01`, and `:45:01`**, including automatic midnight schedule rotation in the **facility's timezone** (falling back to Home Assistant's timezone if unavailable).
   - Fetches today's schedule once per day, then checks every **15 minutes** starting at **13:00 `Europe/Stockholm` (CET/CEST)** (Nord Pool's day-ahead publication window) until tomorrow's complete schedule (`23`/`24`/`25` DST-exact hours) is published.
   - Refreshes **`current_month` cost hourly** and resets cleanly across month rollovers.
   - If Greenely's API is temporarily unreachable while today's schedule is already cached, price sensors stay available using cached data and retry every 15 minutes (logging a single warning on outage and a single info message on recovery).
@@ -207,6 +207,7 @@ This integration uses **cloud polling** (`iot_class: cloud_polling`) against Gre
 - **Spot prices vs total electricity bill**: Spot price sensors expose Greenely's spot price payload and may not include grid transfer fees, fixed monthly charges, energy tax, or VAT depending on your tariff and market. Hourly cost statistics and `current_month` reflect what Greenely's cost endpoints return; some contracts may not include hourly cost history.
 - **Quarter-hourly availability**: 15-minute price sensors require Greenely to include `quarters_prices` for your bidding zone/market.
 - **Currency follows Home Assistant settings**: Price units (`<currency>/kWh`) and cost statistics use Home Assistant's configured currency (defaulting to `SEK` if unset) rather than a currency field from the Greenely API.
+- **Cross-timezone price schedule attributes**: Each facility uses the timezone reported by Greenely (for example, `Europe/Stockholm` or `Europe/Helsinki`) for API queries, midnight rollovers, `yesterday_usage`, and schedule attributes (`current_day`, `next_day`, `previous_day`). For cross-timezone automations (such as monitoring a Finnish facility from a Swedish Home Assistant instance), use the `greenely_energy.get_prices` action, which returns offset-aware ISO-8601 timestamps (for example, `+02:00`).
 - **Cloud-only & read-only**: Requires an internet connection and does not control devices linked inside the Greenely app.
 - **Backfill runs on first import only**: Changing **Statistics backfill days** after statistics already exist in the recorder does not retroactively import older history before the earliest stored statistic.
 

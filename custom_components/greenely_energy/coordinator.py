@@ -104,6 +104,7 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
         api: GreenelyApi,
         facility_id: str,
         config_entry: GreenelyConfigEntry | None = None,
+        facility_tz: tzinfo | None = None,
     ) -> None:
         super().__init__(
             hass,
@@ -114,11 +115,17 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
         )
         self._api = api
         self._facility_id = str(facility_id)
+        self._facility_tz = facility_tz
         self._last_spot_price_date: date | None = None
         self._last_monthly_cost_fetch: datetime | None = None
         self._last_monthly_cost_month: tuple[int, int] | None = None
         self._spot_outage = _OutageState()
         self._monthly_cost_outage = _OutageState()
+
+    @property
+    def facility_tz(self) -> tzinfo:
+        """Return the facility timezone, falling back to Home Assistant's default."""
+        return self._facility_tz or dt_util.get_default_time_zone()
 
     def diagnostics_summary(self) -> dict[str, Any]:
         """Return a redacted-safe diagnostics snapshot of prices coordinator state."""
@@ -201,7 +208,7 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
         had_schedule = bool(
             self.data.current_day or self.data.quarter_hourly_current_day
         )
-        now_local = dt_util.now(dt_util.get_default_time_zone())
+        now_local = dt_util.now(self.facility_tz)
         updated_data, needs_refresh = rollover_prices_data(self.data, now_local)
         self.data = updated_data
         self.async_update_listeners()
@@ -295,7 +302,7 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
 
     async def _async_update_data(self) -> GreenelyPricesData:
         """Fetch latest spot price schedules and monthly cost from Greenely."""
-        local_tz = dt_util.get_default_time_zone()
+        local_tz = self.facility_tz
         now_local = dt_util.now(local_tz)
         today_local = now_local.date()
         now_utc = now_local.astimezone(UTC)
@@ -366,6 +373,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         facility_id: str,
         backfill_days: int = DEFAULT_STATISTICS_BACKFILL_DAYS,
         config_entry: GreenelyConfigEntry | None = None,
+        facility_tz: tzinfo | None = None,
     ) -> None:
         super().__init__(
             hass,
@@ -376,12 +384,18 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         )
         self._api = api
         self._facility_id = str(facility_id)
+        self._facility_tz = facility_tz
         self._backfill_days = max(1, int(backfill_days))
         self._poll_jitter_seconds = compute_poll_jitter_seconds(self._facility_id)
         self._cost_outage = _OutageState()
         self._backfill_completed: set[str] = set()
         self._backfill_logged: set[str] = set()
         self._pending_initial_import: dict[str, int] = {}
+
+    @property
+    def facility_tz(self) -> tzinfo:
+        """Return the facility timezone, falling back to Home Assistant's default."""
+        return self._facility_tz or dt_util.get_default_time_zone()
 
     def diagnostics_summary(self) -> dict[str, Any]:
         """Return a redacted-safe diagnostics snapshot of statistics coordinator state."""
@@ -409,7 +423,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
 
     async def _async_update_data(self) -> GreenelyStatisticsData:
         """Fetch new hourly usage and cost into Home Assistant LTS."""
-        local_tz = dt_util.get_default_time_zone()
+        local_tz = self.facility_tz
         now_local = dt_util.now(local_tz)
         try:
             yesterday_local = now_local.date() - timedelta(days=1)
@@ -529,13 +543,21 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
 
         # Fallback to Home Assistant's recorder DB when API polling was skipped
         # (e.g. right after a restart when today's completed hours are already stored).
+        # Query hourly buckets so cross-timezone facilities are summed over the
+        # facility's exact midnight-to-midnight UTC window rather than HA's "day" TZ.
+        next_day = yesterday_local + timedelta(days=1)
         start_local = datetime(
             yesterday_local.year,
             yesterday_local.month,
             yesterday_local.day,
             tzinfo=local_tz,
         )
-        end_local = start_local + timedelta(days=1)
+        end_local = datetime(
+            next_day.year,
+            next_day.month,
+            next_day.day,
+            tzinfo=local_tz,
+        )
         try:
             period_stats = await get_instance(self.hass).async_add_executor_job(
                 statistics_during_period,
@@ -543,7 +565,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
                 start_local.astimezone(UTC),
                 end_local.astimezone(UTC),
                 {consumption_id},
-                "day",
+                "hour",
                 None,
                 {"change"},
             )

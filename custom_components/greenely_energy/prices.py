@@ -436,10 +436,23 @@ def is_complete_day(
     return True
 
 
+def _day_ahead_start_for(now_local: datetime, *, second: int = 0) -> datetime:
+    """Return Nord Pool's 13:00 CET/CEST publication instant for now_local's date."""
+    tz = NORD_POOL_TZ if now_local.tzinfo is not None else None
+    return datetime(
+        now_local.year,
+        now_local.month,
+        now_local.day,
+        DAY_AHEAD_START_HOUR,
+        0,
+        second,
+        tzinfo=tz,
+    )
+
+
 def is_day_ahead_window(now_local: datetime) -> bool:
     """Return True if Nord Pool day-ahead publication time (13:00 CET/CEST) has passed."""
-    now_np = now_local.astimezone(NORD_POOL_TZ) if now_local.tzinfo is not None else now_local
-    return now_np.hour >= DAY_AHEAD_START_HOUR
+    return _to_utc_cmp(now_local) >= _to_utc_cmp(_day_ahead_start_for(now_local))
 
 
 def compute_price_metrics(
@@ -614,18 +627,11 @@ def compute_next_prices_update_interval(
     """Compute the next cloud poll interval based on Nord Pool day-ahead publication."""
     if not has_current_day:
         return DAY_AHEAD_RETRY_INTERVAL
-    now_np = (
-        now_local.astimezone(NORD_POOL_TZ)
-        if now_local.tzinfo is not None
-        else now_local
-    )
-    if now_np.hour >= DAY_AHEAD_START_HOUR and not has_next_day:
-        return DAY_AHEAD_RETRY_INTERVAL
-    if now_np.hour < DAY_AHEAD_START_HOUR and not has_next_day:
-        day_ahead_start = now_np.replace(
-            hour=DAY_AHEAD_START_HOUR, minute=0, second=5, microsecond=0
-        )
-        until_day_ahead = _to_utc_cmp(day_ahead_start) - _to_utc_cmp(now_np)
+    if not has_next_day:
+        if is_day_ahead_window(now_local):
+            return DAY_AHEAD_RETRY_INTERVAL
+        day_ahead_start = _day_ahead_start_for(now_local, second=5)
+        until_day_ahead = _to_utc_cmp(day_ahead_start) - _to_utc_cmp(now_local)
         if until_day_ahead < PRICES_UPDATE_INTERVAL:
             return max(until_day_ahead, MIN_DYNAMIC_UPDATE_INTERVAL)
     return PRICES_UPDATE_INTERVAL

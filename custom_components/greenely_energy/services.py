@@ -139,7 +139,10 @@ def async_setup_services(hass: HomeAssistant) -> None:
                 translation_key="prices_unavailable",
             )
 
-        local_tz = dt_util.get_default_time_zone()
+        local_tz = (
+            getattr(coordinator, "facility_tz", None)
+            or dt_util.get_default_time_zone()
+        )
         currency = (
             getattr(getattr(hass, "config", None), "currency", None)
             or DEFAULT_CURRENCY

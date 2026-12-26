@@ -51,6 +51,7 @@ async def async_get_config_entry_diagnostics(
                 "options": dict(entry.options),
             },
             "facility_id": runtime.facility_id,
+            "facility_timezone": getattr(runtime, "facility_timezone", None),
             "statistics_coordinator": statistics_summary,
             "prices_coordinator": prices_summary,
         },

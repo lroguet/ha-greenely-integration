@@ -9,13 +9,14 @@ from pathlib import Path
 import sys
 import types
 from unittest.mock import MagicMock
-from zoneinfo import ZoneInfo
+from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 REPO_ROOT = Path(__file__).resolve().parent.parent
 if str(REPO_ROOT) not in sys.path:
     sys.path.insert(0, str(REPO_ROOT))
 
 STOCKHOLM = ZoneInfo("Europe/Stockholm")
+HELSINKI = ZoneInfo("Europe/Helsinki")
 
 
 def install_ha_stubs() -> None:
@@ -354,6 +355,14 @@ def install_ha_stubs() -> None:
     dt_mod = types.ModuleType("homeassistant.util.dt")
     dt_mod.get_default_time_zone = lambda: STOCKHOLM  # type: ignore[attr-defined]
     dt_mod.now = lambda tz=None: datetime.now(tz or STOCKHOLM)  # type: ignore[attr-defined]
+
+    async def _async_get_time_zone(time_zone_str: str):
+        try:
+            return ZoneInfo(time_zone_str)
+        except (ZoneInfoNotFoundError, ValueError, KeyError):
+            return None
+
+    dt_mod.async_get_time_zone = _async_get_time_zone  # type: ignore[attr-defined]
     sys.modules["homeassistant.util.dt"] = dt_mod
     sys.modules["homeassistant.util"].dt = dt_mod  # type: ignore[attr-defined]
 

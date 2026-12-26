@@ -9,9 +9,9 @@ import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
 try:
-    from tests.common import STOCKHOLM, install_ha_stubs
+    from tests.common import HELSINKI, STOCKHOLM, install_ha_stubs
 except ModuleNotFoundError:
-    from common import STOCKHOLM, install_ha_stubs
+    from common import HELSINKI, STOCKHOLM, install_ha_stubs
 
 install_ha_stubs()
 
@@ -592,9 +592,9 @@ class TestStatisticsCoordinator(unittest.TestCase):
             backfill_days=365,
         )
         def fake_period_stats(
-            _hass, _start, _end, _stat_ids, period, _units, _types
+            _hass, _start, _end, _stat_ids, period, _units, types_arg
         ):
-            if period == "hour":
+            if period == "hour" and "sum" in types_arg:
                 hourly_rows = []
                 running = 0.0
                 start_dt = datetime(2026, 11, 27, 21, 0, tzinfo=UTC)
@@ -627,7 +627,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
 
         api.async_get_hourly_usage.assert_not_called()
         add_mock.assert_not_called()
-        self.assertEqual(period_mock.call_count, 2)  # hour(usage), day(yesterday)
+        self.assertEqual(period_mock.call_count, 2)  # hour(usage), hour(yesterday)
         self.assertEqual(restarted_data.yesterday_usage_kwh, 33.094)
         self.assertEqual(restarted_data.yesterday_date, date(2026, 11, 27))
 
@@ -1667,6 +1667,81 @@ class TestStatisticsCoordinator(unittest.TestCase):
         self.assertEqual(data.yesterday_usage_kwh, 3.0)
         # Up-to-date refresh must not call ensure_auth eagerly
         api.async_ensure_auth.assert_not_called()
+
+    def test_cross_border_facility_timezone_statistics_and_recorder_hourly_fallback(
+        self,
+    ) -> None:
+        # HA default TZ is Europe/Stockholm, facility TZ is Europe/Helsinki (+02:00).
+        # At 2026-12-05 22:15 UTC == 2026-12-05 23:15 CET == 2026-12-06 00:15 EET:
+        # In Helsinki, today is Dec 6 and yesterday is Dec 5!
+        hass = HomeAssistant()
+        fixed_utc = datetime(2026, 12, 5, 22, 15, tzinfo=UTC)
+        api = MagicMock()
+        # Return naive localtime-only entries (fallback path) in Helsinki time
+        api.async_get_hourly_usage = AsyncMock(
+            return_value={
+                "0": {"localtime": "2026-12-05 00:00", "usage": 1000},
+                "1": {"localtime": "2026-12-05 23:00", "usage": 2500},
+            }
+        )
+        api.async_get_hourly_cost = AsyncMock(return_value={})
+        coord = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass,
+            api=api,
+            facility_id="701",
+            backfill_days=7,
+            facility_tz=HELSINKI,
+        )
+        add_mock = MagicMock()
+        with (
+            patch.object(
+                coord_mod.dt_util, "get_default_time_zone", return_value=STOCKHOLM
+            ),
+            patch.object(
+                coord_mod.dt_util,
+                "now",
+                side_effect=lambda tz=None: fixed_utc.astimezone(tz or STOCKHOLM),
+            ),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics", add_mock),
+        ):
+            data = asyncio.run(coord.async_refresh())
+
+        # Query dates use Helsinki local_today (2026-12-06) -> end_date 2026-12-07
+        api.async_get_hourly_usage.assert_awaited_once_with(
+            date(2026, 11, 29), date(2026, 12, 7)
+        )
+        # Naive localtime "2026-12-05 00:00" in EET (+02:00) == 2026-12-04 22:00 UTC
+        written = add_mock.call_args.args[2]
+        self.assertEqual(written[1]["start"], datetime(2026, 12, 4, 22, 0, tzinfo=UTC))
+        self.assertEqual(written[2]["start"], datetime(2026, 12, 5, 21, 0, tzinfo=UTC))
+        self.assertEqual(data.yesterday_date, date(2026, 12, 5))
+        self.assertEqual(data.yesterday_usage_kwh, 3.5)
+
+        # Recorder fallback for yesterday_usage uses period="hour" with exact Helsinki UTC bounds
+        # so HA's default-TZ "day" bucketing cannot skew cross-border totals.
+        period_mock = MagicMock(
+            return_value={
+                "greenely_energy:701_electricity_consumption": [
+                    {"change": 1.2},
+                    {"change": 2.35},
+                ]
+            }
+        )
+        with patch.object(coord_mod, "statistics_during_period", period_mock):
+            resolved = asyncio.run(
+                coord._async_resolve_yesterday_usage(
+                    consumption_id="greenely_energy:701_electricity_consumption",
+                    fetched_entries=None,
+                    yesterday_local=date(2026, 12, 4),
+                    local_tz=HELSINKI,
+                )
+            )
+        self.assertEqual(resolved, 3.55)
+        args = period_mock.call_args.args
+        self.assertEqual(args[1], datetime(2026, 12, 3, 22, 0, tzinfo=UTC))
+        self.assertEqual(args[2], datetime(2026, 12, 4, 22, 0, tzinfo=UTC))
+        self.assertEqual(args[4], "hour")
 
 
 if __name__ == "__main__":

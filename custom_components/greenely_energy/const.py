@@ -4,6 +4,7 @@ DOMAIN = "greenely_energy"
 
 GREENELY_PRICES = "prices"
 GREENELY_FACILITY_ID = "facility_id"
+GREENELY_FACILITY_TIMEZONE = "facility_timezone"
 GREENELY_ENERGY_STATISTICS = "energy_statistics"
 GREENELY_STATISTICS_BACKFILL_DAYS = "statistics_backfill_days"
 

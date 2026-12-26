@@ -77,6 +77,7 @@ class TestDiagnostics(unittest.TestCase):
                 "email": "secret@example.com",
                 "password": "super-secret-password",
                 "facility_id": 12345,
+                "facility_timezone": "Europe/Helsinki",
             },
             options={
                 "energy_statistics": True,
@@ -85,6 +86,7 @@ class TestDiagnostics(unittest.TestCase):
             },
             runtime_data=types.SimpleNamespace(
                 facility_id="12345",
+                facility_timezone="Europe/Helsinki",
                 statistics_coordinator=stats_coord,
                 prices_coordinator=prices_coord,
             ),
@@ -98,7 +100,9 @@ class TestDiagnostics(unittest.TestCase):
         self.assertEqual(result["entry"]["data"]["email"], REDACTED)
         self.assertEqual(result["entry"]["data"]["password"], REDACTED)
         self.assertEqual(result["entry"]["data"]["facility_id"], REDACTED)
+        self.assertEqual(result["entry"]["data"]["facility_timezone"], "Europe/Helsinki")
         self.assertEqual(result["facility_id"], REDACTED)
+        self.assertEqual(result["facility_timezone"], "Europe/Helsinki")
 
         serialized = json.dumps(result)
         for sensitive in ("secret@example.com", "super-secret-password", "Storgatan", "12345"):
@@ -152,6 +156,7 @@ class TestDiagnostics(unittest.TestCase):
             ),
         )
         result = asyncio.run(diag_mod.async_get_config_entry_diagnostics(hass, entry))
+        self.assertIsNone(result["facility_timezone"])
         self.assertEqual(result["statistics_coordinator"], {"enabled": False})
         self.assertEqual(result["prices_coordinator"], {"enabled": False})
 
