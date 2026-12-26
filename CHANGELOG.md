@@ -5,6 +5,13 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.5-beta.1] - 2026-12-26
+
+### Fixed
+- Persisted and resolved each facility's IANA timezone reported by Greenely's `/v1/facilities/` API (backfilling existing config entries on setup via non-blocking `dt_util.async_get_time_zone()` with fallback to Home Assistant's default timezone) and used it across both coordinators, midnight schedule rollovers, `greenely_energy.get_prices`, and diagnostics—preventing incomplete `next_day` schedules and 15-minute polling loops in cross-border SE/FI or UTC setups.
+- Switched `yesterday_usage`'s recorder fallback query from `"day"` to `"hour"` buckets so cross-timezone facilities sum over their exact UTC midnight-to-midnight window rather than Home Assistant's default timezone.
+- Fixed `is_day_ahead_window()` and `compute_next_prices_update_interval()` so `00:00–00:59` EET (`23:00–23:59` CET of the previous day) no longer triggers unnecessary 15-minute day-ahead retries.
+
 ## [1.3.4] - 2026-12-20
 
 ### Added
