@@ -119,7 +119,12 @@ class GreenelyHub:
 
     def __init__(self, hass: HomeAssistant, email: str, password: str) -> None:
         self.hass = hass
-        self.api = GreenelyApi(email, password, get_async_client(hass))
+        self.api = GreenelyApi(
+            email,
+            password,
+            get_async_client(hass),
+            language=getattr(hass.config, "language", None),
+        )
 
     async def authenticate_and_fetch_facilities(self) -> list[dict[str, Any]]:
         """Authenticate with Greenely and return all facilities on the account."""

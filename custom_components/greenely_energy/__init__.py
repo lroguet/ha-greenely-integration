@@ -154,7 +154,12 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
     email = entry.data[CONF_EMAIL]
     password = entry.data[CONF_PASSWORD]
 
-    api = GreenelyApi(email, password, get_async_client(hass))
+    api = GreenelyApi(
+        email,
+        password,
+        get_async_client(hass),
+        language=getattr(hass.config, "language", None),
+    )
 
     configured_facility_id = entry.data.get(GREENELY_FACILITY_ID)
     if configured_facility_id is None:

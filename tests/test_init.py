@@ -94,6 +94,7 @@ class TestInit(unittest.TestCase):
             ok = asyncio.run(init_mod.async_setup_entry(hass, entry))
             self.assertTrue(ok)
             self.assertIs(api_cls.call_args.args[2], hass._httpx_client)
+            self.assertEqual(api_cls.call_args.kwargs["language"], "en")
             coord = entry.runtime_data.statistics_coordinator
             prices_coord = entry.runtime_data.prices_coordinator
             self.assertIsInstance(coord, coord_mod.GreenelyStatisticsCoordinator)

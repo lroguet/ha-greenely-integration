@@ -59,6 +59,7 @@ class TestConfigFlow(unittest.TestCase):
     def test_two_step_flow_fetches_facilities_and_creates_entry(self) -> None:
         flow = cf_mod.GreenelyConfigFlow()
         flow.hass = HomeAssistant()
+        flow.hass.config.language = "sv-SE"
 
         fake_api = _make_fake_api(
             facilities=[
@@ -90,6 +91,7 @@ class TestConfigFlow(unittest.TestCase):
 
         self.assertEqual(api_cls.call_args.args[:2], ("user@example.com", "secret"))
         self.assertIs(api_cls.call_args.args[2], flow.hass._httpx_client)
+        self.assertEqual(api_cls.call_args.kwargs["language"], "sv-SE")
         fake_api.async_ensure_auth.assert_awaited_once_with()
         fake_api.async_get_facility_ids.assert_awaited_once_with()
 

@@ -7,6 +7,8 @@ import base64
 from datetime import date
 import importlib
 import json
+from pathlib import Path
+import tempfile
 import time
 import unittest
 from unittest.mock import AsyncMock, MagicMock
@@ -48,15 +50,30 @@ class TestGreenelyApi(unittest.TestCase):
         api = api_mod.GreenelyApi("user@example.com", "secret", http)
         api.set_facility_id("555")
 
-        # 401 on login -> GreenelyAuthError
-        http.post.return_value = MagicMock(status_code=401, text="Unauthorized")
+        # 401 (wrong credentials) and 422 (FastAPI email/payload validation) -> GreenelyAuthError
+        http.post.return_value = MagicMock(
+            status_code=401,
+            text='{"title":"Wrong username or password","description":"..."}',
+        )
         with self.assertRaises(api_mod.GreenelyAuthError):
             asyncio.run(api.async_ensure_auth())
 
-        # 503 on login -> GreenelyConnectionError (not auth error)
-        http.post.return_value = MagicMock(status_code=503, text="Service Unavailable")
-        with self.assertRaises(api_mod.GreenelyConnectionError):
+        http.post.return_value = MagicMock(
+            status_code=422,
+            text='{"detail":[{"type":"value_error","loc":["body","email"]}]}',
+        )
+        with self.assertRaises(api_mod.GreenelyAuthError):
             asyncio.run(api.async_ensure_auth())
+
+        # 400, 403 (e.g. WAF/proxy block), and 503 on login -> GreenelyConnectionError
+        for conn_status, body in (
+            (400, "Bad Request"),
+            (403, "<html>403 Forbidden</html>"),
+            (503, "Service Unavailable"),
+        ):
+            http.post.return_value = MagicMock(status_code=conn_status, text=body)
+            with self.assertRaises(api_mod.GreenelyConnectionError):
+                asyncio.run(api.async_ensure_auth())
 
         # Network error -> GreenelyConnectionError
         http.post.side_effect = api_mod.httpx.HTTPError("timeout")
@@ -124,18 +141,19 @@ class TestGreenelyApi(unittest.TestCase):
         self.assertEqual(api._jwt, f"JWT {fresh_jwt}")
         self.assertNotIn("Authorization", api._headers)
 
-        # 400 does NOT trigger auth retry
+        # 400 and 403 do NOT trigger auth retry
         http.get.side_effect = None
-        http.get.reset_mock()
-        http.post.reset_mock()
-        bad_req = MagicMock(status_code=400, text="bad request")
-        http.get.return_value = bad_req
-        resp_400 = asyncio.run(
-            api._async_get("https://api2.greenely.com/v1/facilities/555/consumption")
-        )
-        self.assertIs(resp_400, bad_req)
-        http.get.assert_awaited_once()
-        http.post.assert_not_awaited()
+        for no_retry_status, body in ((400, "bad request"), (403, "Forbidden")):
+            http.get.reset_mock()
+            http.post.reset_mock()
+            err_resp = MagicMock(status_code=no_retry_status, text=body)
+            http.get.return_value = err_resp
+            resp = asyncio.run(
+                api._async_get("https://api2.greenely.com/v1/facilities/555/consumption")
+            )
+            self.assertIs(resp, err_resp)
+            http.get.assert_awaited_once()
+            http.post.assert_not_awaited()
 
         # Re-login 401 during retry raises GreenelyAuthError and clears JWT
         http.get.return_value = unauth
@@ -293,16 +311,25 @@ class TestGreenelyApi(unittest.TestCase):
         http.get.return_value = empty_facs
         self.assertIsNone(asyncio.run(api.async_get_facility_id()))
 
-        # 403 on /v1/facilities/ retries login once and returns None without recursing
+        # 401 on /v1/facilities/ retries login once and returns None without recursing
         unauth_http = _make_http_client()
         ok_login = MagicMock(status_code=200)
         ok_login.json.return_value = {"jwt": _make_jwt(int(time.time()) + 3600)}
         unauth_http.post.return_value = ok_login
-        unauth_http.get.return_value = MagicMock(status_code=403, text="Forbidden")
+        unauth_http.get.return_value = MagicMock(status_code=401, text="Unauthorized")
         unauth_api = api_mod.GreenelyApi("user@example.com", "secret", unauth_http)
         self.assertIsNone(asyncio.run(unauth_api.async_get_facility_id()))
         self.assertEqual(unauth_http.post.await_count, 2)
         self.assertEqual(unauth_http.get.await_count, 2)
+
+        # 403 on /v1/facilities/ does NOT retry login (returns None after single GET)
+        forbidden_http = _make_http_client()
+        forbidden_http.post.return_value = ok_login
+        forbidden_http.get.return_value = MagicMock(status_code=403, text="Forbidden")
+        forbidden_api = api_mod.GreenelyApi("user@example.com", "secret", forbidden_http)
+        self.assertIsNone(asyncio.run(forbidden_api.async_get_facility_id()))
+        self.assertEqual(forbidden_http.post.await_count, 1)
+        self.assertEqual(forbidden_http.get.await_count, 1)
 
     def test_malformed_json_list_data_and_debug_only_logging(self) -> None:
         http = _make_http_client()
@@ -420,6 +447,114 @@ class TestGreenelyApi(unittest.TestCase):
 
         inf_exp = base64.urlsafe_b64encode(b'{"exp": Infinity}').decode().rstrip("=")
         self.assertFalse(api_mod._jwt_is_expiring(f"JWT a.{inf_exp}.c"))
+
+    def test_user_agent_header_and_manifest_version_fallback(self) -> None:
+        manifest_path = Path(api_mod.__file__).with_name("manifest.json")
+        manifest_version = json.loads(manifest_path.read_text(encoding="utf-8"))["version"]
+        expected_ua = f"HomeAssistant-GreenelyEnergy/{manifest_version}"
+
+        self.assertEqual(api_mod._load_manifest_version(), manifest_version)
+        self.assertEqual(api_mod.BASE_HEADERS["User-Agent"], expected_ua)
+
+        # Both login POST and authenticated GET requests send the custom User-Agent
+        http = _make_http_client()
+        ok_login = MagicMock(status_code=200)
+        ok_login.json.return_value = {"jwt": _make_jwt(int(time.time()) + 3600)}
+        http.post.return_value = ok_login
+        ok_spot = MagicMock(status_code=200)
+        ok_spot.json.return_value = {"data": {}}
+        http.get.return_value = ok_spot
+
+        api = api_mod.GreenelyApi("user@example.com", "secret", http)
+        api.set_facility_id("555")
+        asyncio.run(api.async_get_spot_price(date(2026, 12, 27)))
+
+        self.assertEqual(http.post.call_args.kwargs["headers"]["User-Agent"], expected_ua)
+        self.assertEqual(http.get.call_args.kwargs["headers"]["User-Agent"], expected_ua)
+
+        # Manifest loading edge cases and fallbacks
+        with tempfile.TemporaryDirectory() as tmpdir:
+            tmp = Path(tmpdir)
+            self.assertIsNone(api_mod._load_manifest_version(tmp / "missing.json"))
+
+            bad_json = tmp / "bad.json"
+            bad_json.write_text("{not-json", encoding="utf-8")
+            self.assertIsNone(api_mod._load_manifest_version(bad_json))
+
+            list_json = tmp / "list.json"
+            list_json.write_text('["not-a-dict"]', encoding="utf-8")
+            self.assertIsNone(api_mod._load_manifest_version(list_json))
+
+            for raw_content in ('{}', '{"version": 123}', '{"version": "   "}'):
+                invalid_ver = tmp / "invalid_ver.json"
+                invalid_ver.write_text(raw_content, encoding="utf-8")
+                self.assertIsNone(api_mod._load_manifest_version(invalid_ver))
+
+            valid_ver = tmp / "valid_ver.json"
+            valid_ver.write_text('{"version": " 2.0.0 "}', encoding="utf-8")
+            self.assertEqual(api_mod._load_manifest_version(valid_ver), "2.0.0")
+
+        # User-Agent builder formatting and fallback
+        self.assertEqual(
+            api_mod._build_user_agent(" 1.2.3 "),
+            "HomeAssistant-GreenelyEnergy/1.2.3",
+        )
+        self.assertEqual(api_mod._build_user_agent(None), "HomeAssistant-GreenelyEnergy")
+        self.assertEqual(api_mod._build_user_agent("   "), "HomeAssistant-GreenelyEnergy")
+
+    def test_accept_language_mapping_and_request_headers(self) -> None:
+        self.assertEqual(api_mod.BASE_HEADERS["Accept-Language"], "en")
+
+        for raw_lang, expected in (
+            (None, "en"),
+            ("", "en"),
+            ("   ", "en"),
+            ("en", "en"),
+            ("en-GB", "en"),
+            ("en_US", "en"),
+            ("sv", "sv"),
+            ("sv-SE", "sv"),
+            ("SV_se", "sv"),
+            ("fi", "fi"),
+            ("fi-FI", "fi"),
+            ("nb", "en"),
+            ("fr", "en"),
+            ("de-DE", "en"),
+        ):
+            self.assertEqual(
+                api_mod._resolve_accept_language(raw_lang),
+                expected,
+                msg=f"Unexpected mapping for {raw_lang!r}",
+            )
+
+        # Non-string defensive fallback
+        self.assertEqual(api_mod._resolve_accept_language(123), "en")  # type: ignore[arg-type]
+
+        # Login POST and authenticated GET send the mapped Accept-Language
+        http = _make_http_client()
+        ok_login = MagicMock(status_code=200)
+        ok_login.json.return_value = {"jwt": _make_jwt(int(time.time()) + 3600)}
+        http.post.return_value = ok_login
+        ok_spot = MagicMock(status_code=200)
+        ok_spot.json.return_value = {"data": {}}
+        http.get.return_value = ok_spot
+
+        api_fi = api_mod.GreenelyApi(
+            "user@example.com", "secret", http, language="fi-FI"
+        )
+        api_fi.set_facility_id("555")
+        asyncio.run(api_fi.async_get_spot_price(date(2026, 12, 27)))
+        self.assertEqual(http.post.call_args.kwargs["headers"]["Accept-Language"], "fi")
+        self.assertEqual(http.get.call_args.kwargs["headers"]["Accept-Language"], "fi")
+
+        # Default (no language passed) sends "en"
+        http.post.reset_mock()
+        http.get.reset_mock()
+        api_default = api_mod.GreenelyApi("user@example.com", "secret", http)
+        api_default.set_facility_id("555")
+        asyncio.run(api_default.async_get_spot_price(date(2026, 12, 27)))
+        self.assertEqual(http.post.call_args.kwargs["headers"]["Accept-Language"], "en")
+        self.assertEqual(http.get.call_args.kwargs["headers"]["Accept-Language"], "en")
 
 
 if __name__ == "__main__":

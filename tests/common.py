@@ -165,7 +165,7 @@ def install_ha_stubs() -> None:
 
     class HomeAssistant:
         def __init__(self):
-            self.config = types.SimpleNamespace(currency="SEK")
+            self.config = types.SimpleNamespace(currency="SEK", language="en")
             self._time_change_listeners = []
             self.services = _FakeServiceRegistry()
             self.config_entries = _FakeConfigEntries()

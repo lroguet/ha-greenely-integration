@@ -8,6 +8,7 @@ from datetime import date, datetime, timedelta
 import json
 import logging
 import math
+from pathlib import Path
 import time
 from typing import Any
 from urllib.parse import quote
@@ -18,15 +19,61 @@ _LOGGER = logging.getLogger(__name__)
 
 URL_LOGIN = "https://api2.greenely.com/v1/login"
 URL_FACILITIES_BASE = "https://api2.greenely.com/v1/facilities/"
+USER_AGENT_PREFIX = "HomeAssistant-GreenelyEnergy"
+DEFAULT_ACCEPT_LANGUAGE = "en"
+SUPPORTED_ACCEPT_LANGUAGES: dict[str, str] = {
+    "en": "en",
+    "fi": "fi",
+    "sv": "sv",
+}
+
+
+def _resolve_accept_language(language: str | None) -> str:
+    """Map a Home Assistant language code to a Greenely-supported Accept-Language."""
+    if not isinstance(language, str):
+        return DEFAULT_ACCEPT_LANGUAGE
+    cleaned = language.strip().lower().replace("_", "-")
+    if not cleaned:
+        return DEFAULT_ACCEPT_LANGUAGE
+    primary = cleaned.split("-", 1)[0]
+    return SUPPORTED_ACCEPT_LANGUAGES.get(primary, DEFAULT_ACCEPT_LANGUAGE)
+
+
+def _load_manifest_version(manifest_path: Path | None = None) -> str | None:
+    """Read the integration version from manifest.json, returning None on failure."""
+    path = manifest_path or Path(__file__).with_name("manifest.json")
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        return None
+    if not isinstance(payload, dict):
+        return None
+    version = payload.get("version")
+    if isinstance(version, str) and version.strip():
+        return version.strip()
+    return None
+
+
+def _build_user_agent(version: str | None = None) -> str:
+    """Build the Greenely API User-Agent string."""
+    cleaned = version.strip() if isinstance(version, str) else ""
+    if cleaned:
+        return f"{USER_AGENT_PREFIX}/{cleaned}"
+    return USER_AGENT_PREFIX
+
 
 BASE_HEADERS: dict[str, str] = {
-    "Accept-Language": "sv-SE",
-    "User-Agent": "Android 2 111",
+    "Accept-Language": DEFAULT_ACCEPT_LANGUAGE,
+    "User-Agent": _build_user_agent(_load_manifest_version()),
 }
 
 DEFAULT_TIMEOUT = 30.0
-AUTH_ERROR_STATUS_CODES = frozenset({400, 401, 403})
-RETRY_AUTH_STATUS_CODES = frozenset({401, 403})
+# Verified against POST /v1/login (FastAPI): 401 for wrong credentials, 422 for
+# invalid/missing email or password fields. 400/403 stay retryable connection errors.
+AUTH_ERROR_STATUS_CODES = frozenset({401, 422})
+# Verified against GET /v1/checkauth, /v1/facilities/, /consumption, and the Android app:
+# missing, invalid, or expired JWTs return 401 (not 403).
+RETRY_AUTH_STATUS_CODES = frozenset({401})
 COST_FALLBACK_STATUS_CODES = frozenset({400, 422})
 JWT_EXPIRY_MARGIN_SECONDS = 60.0
 
@@ -108,11 +155,19 @@ class GreenelyApi:
     """Async client for the Greenely cloud API using an injected httpx.AsyncClient."""
 
     def __init__(
-        self, email: str, password: str, client: httpx.AsyncClient
+        self,
+        email: str,
+        password: str,
+        client: httpx.AsyncClient,
+        *,
+        language: str | None = None,
     ) -> None:
         self._client = client
         self._jwt = ""
-        self._headers = dict(BASE_HEADERS)
+        self._headers = {
+            **BASE_HEADERS,
+            "Accept-Language": _resolve_accept_language(language),
+        }
         self._email = email
         self._password = password
         self._facility_id = "primary"
@@ -155,7 +210,7 @@ class GreenelyApi:
         *,
         params: dict[str, str] | None = None,
     ) -> httpx.Response | None:
-        """Perform an authenticated GET request, retrying once on 401/403."""
+        """Perform an authenticated GET request, retrying once on 401."""
         async with self._auth_lock:
             current_jwt = self._jwt
         if not current_jwt or _jwt_is_expiring(current_jwt):
