@@ -142,10 +142,11 @@ To connect them to Home Assistant's Energy Dashboard:
 2. Under **Electricity grid → Grid consumption**, click **Add consumption**.
 3. Select **Greenely Energy `<facility_id>` Electricity Consumption** (`greenely_energy:<facility_id>_electricity_consumption`).
 4. Under **Track total costs**, choose **Use an entity tracking the total costs** and select **Greenely Energy `<facility_id>` Electricity Cost** (`greenely_energy:<facility_id>_electricity_cost`). *(Do not select `sensor.greenely_energy_prices` here—that entity reports the live hourly rate, not cumulative total cost.)*
+5. Repeat steps 2–4 for each additional configured facility if you monitor multiple Greenely facilities.
 
 <p>
-<img src="documentation/screenshots/greenely-energy-dashboard.png" alt="Home Assistant Energy Dashboard populated by Greenely Energy" width="420" /><br />
-<em>Home Assistant Energy Dashboard showing hourly electricity consumption, grid distribution, and total cost in SEK.</em>
+<img src="documentation/screenshots/greenely-energy-dashboard.png" alt="Home Assistant Energy Dashboard populated by Greenely Energy with multi-facility electricity consumption and cost" width="760" /><br />
+<em>Home Assistant Energy Dashboard showing hourly electricity consumption, grid distribution, and total cost in SEK across two Greenely facilities.</em>
 </p>
 
 You can also visualize daily, weekly, or monthly bars on any regular dashboard using Home Assistant's built-in **Statistics Graph Card** with `greenely_energy:<facility_id>_electricity_consumption` and `stat_types: [change]`.
