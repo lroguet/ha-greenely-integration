@@ -1,10 +1,17 @@
+<!-- ha-marketplace:exclude-start -->
 ![GitHub Release](https://img.shields.io/github/v/release/lroguet/ha-greenely-integration)
 ![GitHub Release Date](https://img.shields.io/github/release-date/lroguet/ha-greenely-integration)
 ![Codecov](https://img.shields.io/codecov/c/github/lroguet/ha-greenely-integration)
+<!-- ha-marketplace:exclude-end -->
 
 # Greenely Energy
 
-Custom integration to import hourly electricity usage, cost, and spot prices from the Nordic electricity provider [Greenely](https://www.greenely.com/) (Sweden and Finland) into [Home Assistant](https://www.home-assistant.io/). Hourly kWh consumption and electricity cost work out of the box with Home Assistant's native [Energy Dashboard](https://www.home-assistant.io/docs/energy/)—no templates, helpers, or extra add-ons required.
+Custom integration to import hourly electricity usage, cost, and spot prices from the Nordic electricity provider [Greenely](https://www.greenely.com/) (Sweden and Finland) into [Home Assistant](https://www.home-assistant.io/). Hourly kWh consumption and electricity cost work out of the box with Home Assistant's native [Energy Dashboard](https://www.home-assistant.io/docs/energy/)—no templates, helpers, or extra add-ons required.   
+
+<!-- ha-marketplace:exclude-start -->
+> [!NOTE]
+> **Have solar panels with Greenely?** We'd love to add support for **solar production** and **electricity sold back to the grid** (including Energy Dashboard *Return to grid* & compensation tracking), but we don't have access to a solar facility to inspect real API responses. If you're willing to share anonymized API samples or test a beta build, please comment on [issue #5](https://github.com/lroguet/ha-greenely-integration/issues/5).
+<!-- ha-marketplace:exclude-end -->
 
 ## Use cases
 
@@ -22,6 +29,7 @@ Custom integration to import hourly electricity usage, cost, and spot prices fro
 - **Supported UI languages**: English (`en`), Swedish (`sv`), and Finnish (`fi`).
 - **Not supported**: Greenely live P1/HAN hardware meter dongles and in-app smart device controls (such as EV smart charging, batteries, solar inverters, or heat pump controls managed inside the Greenely mobile app).
 
+<!-- ha-marketplace:exclude-start -->
 ## Installation
 
 Requires **Home Assistant 2026.11.0+**.
@@ -43,6 +51,7 @@ Requires **Home Assistant 2026.11.0+**.
 
 1. Copy `custom_components/greenely_energy` into your `<config dir>/custom_components/` directory.
 2. Restart Home Assistant.
+<!-- ha-marketplace:exclude-end -->
 
 ## Configuration
 
