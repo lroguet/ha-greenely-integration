@@ -57,6 +57,8 @@ class TestDiagnostics(unittest.TestCase):
         prices_coord.data = prices_mod.GreenelyPricesData(
             current_price=1.25,
             price_level="normal",
+            quarter_hourly_current_price=1.18,
+            quarter_hourly_price_level="cheap",
             current_month=240,
             current_day=[{"date": "2026-12-15", "time": "00:00", "price": 1.25}],
             next_day=[],
@@ -78,11 +80,28 @@ class TestDiagnostics(unittest.TestCase):
                 "password": "super-secret-password",
                 "facility_id": 12345,
                 "facility_timezone": "Europe/Helsinki",
+                "jwt": "JWT top-secret-token",
+                "Authorization": "Bearer auth-secret-upper",
+                "authorization": "Bearer auth-secret-lower",
+                "street": "Storgatan 1",
+                "zip_code": "111 22",
+                "city": "Stockholm",
+                "address": "Storgatan 1, Stockholm",
+                "latitude": 59.3293,
+                "longitude": 18.0686,
+                "user_id": "uid-999",
+                "account_id": "acct-888",
+                "metering_id": "meter-777",
+                "metering_point_id": "mp-666",
+                "ean": "735999100000000001",
+                "token": "tok-555",
+                "access_token": "atok-444",
             },
             options={
                 "energy_statistics": True,
                 "statistics_backfill_days": 365,
                 "prices": True,
+                "facility_id": 12345,
             },
             runtime_data=types.SimpleNamespace(
                 facility_id="12345",
@@ -94,18 +113,57 @@ class TestDiagnostics(unittest.TestCase):
 
         result = asyncio.run(diag_mod.async_get_config_entry_diagnostics(hass, entry))
 
-        # Credentials, entry title (may contain street address), unique_id, and facility_id are redacted
+        # Credentials, entry title (may contain street address), unique_id, PII, and facility_id are redacted
         self.assertEqual(result["entry"]["title"], REDACTED)
         self.assertEqual(result["entry"]["unique_id"], REDACTED)
-        self.assertEqual(result["entry"]["data"]["email"], REDACTED)
-        self.assertEqual(result["entry"]["data"]["password"], REDACTED)
-        self.assertEqual(result["entry"]["data"]["facility_id"], REDACTED)
+        for redacted_key in (
+            "email",
+            "password",
+            "facility_id",
+            "jwt",
+            "Authorization",
+            "authorization",
+            "street",
+            "zip_code",
+            "city",
+            "address",
+            "latitude",
+            "longitude",
+            "user_id",
+            "account_id",
+            "metering_id",
+            "metering_point_id",
+            "ean",
+            "token",
+            "access_token",
+        ):
+            self.assertEqual(result["entry"]["data"][redacted_key], REDACTED)
+        self.assertEqual(result["entry"]["options"]["facility_id"], REDACTED)
         self.assertEqual(result["entry"]["data"]["facility_timezone"], "Europe/Helsinki")
         self.assertEqual(result["facility_id"], REDACTED)
         self.assertEqual(result["facility_timezone"], "Europe/Helsinki")
 
         serialized = json.dumps(result)
-        for sensitive in ("secret@example.com", "super-secret-password", "Storgatan", "12345"):
+        for sensitive in (
+            "secret@example.com",
+            "super-secret-password",
+            "Storgatan",
+            "12345",
+            "top-secret-token",
+            "auth-secret-upper",
+            "auth-secret-lower",
+            "111 22",
+            "Stockholm",
+            "59.3293",
+            "18.0686",
+            "uid-999",
+            "acct-888",
+            "meter-777",
+            "mp-666",
+            "735999100000000001",
+            "tok-555",
+            "atok-444",
+        ):
             self.assertNotIn(sensitive, serialized)
 
         self.assertEqual(
@@ -117,6 +175,7 @@ class TestDiagnostics(unittest.TestCase):
                 "backfill_days": 365,
                 "poll_jitter_seconds": 42,
                 "cost_sync_unavailable": False,
+                "background_backfill_active": False,
                 "yesterday_date": "2026-12-14",
                 "yesterday_usage_kwh": 18.5,
             },
@@ -132,6 +191,8 @@ class TestDiagnostics(unittest.TestCase):
                 "last_spot_price_date": "2026-12-15",
                 "current_price": 1.25,
                 "price_level": "normal",
+                "quarter_hourly_current_price": 1.18,
+                "quarter_hourly_price_level": "cheap",
                 "current_month": 240,
                 "current_day_count": 1,
                 "next_day_count": 0,
@@ -140,6 +201,15 @@ class TestDiagnostics(unittest.TestCase):
                 "quarter_hourly_next_day_count": 0,
                 "quarter_hourly_previous_day_count": 1,
             },
+        )
+
+        # Active background backfill is reflected in diagnostics summary
+        stats_coord._backfill_tasks.add(object())
+        active_result = asyncio.run(
+            diag_mod.async_get_config_entry_diagnostics(hass, entry)
+        )
+        self.assertTrue(
+            active_result["statistics_coordinator"]["background_backfill_active"]
         )
 
     def test_diagnostics_handles_disabled_coordinators_and_none_data(self) -> None:
@@ -198,6 +268,13 @@ class TestDiagnostics(unittest.TestCase):
         self.assertIsNone(empty_res["statistics_coordinator"]["yesterday_date"])
         self.assertIsNone(empty_res["prices_coordinator"]["last_spot_price_date"])
         self.assertIsNone(empty_res["prices_coordinator"]["current_month"])
+        self.assertIsNone(
+            empty_res["prices_coordinator"]["quarter_hourly_current_price"]
+        )
+        self.assertIsNone(empty_res["prices_coordinator"]["quarter_hourly_price_level"])
+        self.assertFalse(
+            empty_res["statistics_coordinator"]["background_backfill_active"]
+        )
         self.assertEqual(empty_res["prices_coordinator"]["current_day_count"], 0)
         self.assertEqual(
             empty_res["prices_coordinator"]["quarter_hourly_previous_day_count"], 0

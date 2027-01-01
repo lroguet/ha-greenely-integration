@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import UTC, date, datetime, timedelta, tzinfo
 import logging
@@ -103,7 +104,7 @@ def format_price(price: float) -> float:
     return 0.0 if value == 0 else value
 
 
-def calculate_average_price(entries: list[dict[str, Any]]) -> float | None:
+def calculate_average_price(entries: Sequence[PriceEntry]) -> float | None:
     """Return the rounded 4-decimal arithmetic mean price for a list of price points."""
     if not entries:
         return None
@@ -180,19 +181,20 @@ def _resolve_hour_start(
     if not isinstance(localtime, str):
         return None
     try:
-        parsed = datetime.strptime(localtime, "%Y-%m-%d %H:%M")
+        t0 = datetime.strptime(localtime, "%Y-%m-%d %H:%M").replace(
+            tzinfo=local_tz, fold=0
+        )
     except ValueError:
         _LOGGER.debug("Skipping unparseable spot price timestamp: %s", localtime)
         return None
     if local_tz is None:
-        return parsed, parsed
+        return t0, t0
 
-    t0 = parsed.replace(tzinfo=local_tz, fold=0)
     t0_utc = t0.astimezone(UTC)
-    if t0_utc.astimezone(local_tz).replace(tzinfo=None) != parsed:
+    if t0_utc.astimezone(local_tz).replace(tzinfo=None) != t0.replace(tzinfo=None):
         _LOGGER.debug("Skipping non-existent DST spot price timestamp: %s", localtime)
         return None
-    t1 = parsed.replace(tzinfo=local_tz, fold=1)
+    t1 = t0.replace(fold=1)
     t0_ts = int(t0_utc.timestamp())
     if (
         seen_naive_utc is not None
@@ -228,33 +230,33 @@ def _build_slot(
 
 def _finalize_day_schedule(
     slots: list[PriceSlot],
-) -> tuple[list[PriceSlot], list[dict[str, Any]]]:
+) -> tuple[list[PriceSlot], list[PriceEntry]]:
     """Sort day slots chronologically and attach per-day relative price levels."""
     if not slots:
         return [], []
     ordered = sorted(slots, key=lambda slot: _to_utc_cmp(slot.start))
     day_avg = round(sum(slot.price for slot in ordered) / len(ordered), 4)
     annotated: list[PriceSlot] = []
-    entries: list[dict[str, Any]] = []
+    entries: list[PriceEntry] = []
     for slot in ordered:
         level = classify_price_level(slot.price, day_avg)
         annotated.append(
             PriceSlot(start=slot.start, end=slot.end, price=slot.price, level=level)
         )
         entries.append(
-            {
-                "date": slot.start.strftime("%Y-%m-%d"),
-                "time": slot.start.strftime("%H:%M"),
-                "price": slot.price,
-                "level": level,
-            }
+            PriceEntry(
+                date=slot.start.strftime("%Y-%m-%d"),
+                time=slot.start.strftime("%H:%M"),
+                price=slot.price,
+                level=level,
+            )
         )
     return annotated, entries
 
 
 def _find_active_price(
     slots: list[PriceSlot],
-    entries: list[dict[str, Any]],
+    entries: Sequence[PriceEntry],
     now_local: datetime,
     fallback_time: str,
 ) -> float | None:
@@ -275,7 +277,7 @@ def _find_active_price(
     )
 
 
-def _schedule_date(entries: list[dict[str, Any]]) -> str | None:
+def _schedule_date(entries: Sequence[PriceEntry]) -> str | None:
     """Return the ISO date string of the first entry in a day schedule."""
     return entries[0].get("date") if entries else None
 
@@ -419,7 +421,7 @@ def _expected_day_hours(target_date: date, local_tz: tzinfo) -> int:
 
 
 def is_complete_day(
-    entries: list[dict[str, Any]],
+    entries: Sequence[PriceEntry],
     expected_date: date | None = None,
     local_tz: tzinfo | None = None,
 ) -> bool:
@@ -431,9 +433,7 @@ def is_complete_day(
     )
     if len(entries) < min_hours:
         return False
-    if expected_date is not None and entries[0].get("date") != expected_date.isoformat():
-        return False
-    return True
+    return expected_date is None or entries[0].get("date") == expected_date.isoformat()
 
 
 def _day_ahead_start_for(now_local: datetime, *, second: int = 0) -> datetime:
@@ -457,7 +457,7 @@ def is_day_ahead_window(now_local: datetime) -> bool:
 
 def compute_price_metrics(
     current_price: float | None,
-    current_day: list[dict[str, Any]],
+    current_day: Sequence[PriceEntry],
 ) -> tuple[float | None, str | None, float | None]:
     """Compute reference daily average, enum level, and price ratio."""
     reference_average = calculate_average_price(current_day)
@@ -474,15 +474,15 @@ def compute_price_metrics(
     return reference_average, price_level, price_ratio
 
 
-def _select_yesterday_series(
-    prev_val: list[Any],
-    curr_val: list[Any],
-    next_val: list[Any],
+def _select_yesterday_series[T](
+    prev_val: list[T],
+    curr_val: list[T],
+    next_val: list[T],
     prev_date: str | None,
     curr_date: str | None,
     next_date: str | None,
     yesterday_str: str,
-) -> list[Any]:
+) -> list[T]:
     """Return whichever cached schedule matches yesterday_str, or an empty list."""
     for candidate_date, candidate_val in (
         (curr_date, curr_val),
@@ -545,33 +545,45 @@ def rollover_prices_data(
     )
     needs_refresh = curr_date != today_str and next_date != today_str
 
-    rollover_kwargs = {
-        "prev_date": prev_date,
-        "curr_date": curr_date,
-        "next_date": next_date,
-        "today_str": today_str,
-        "yesterday_str": yesterday_str,
-    }
     h_prev, h_curr, h_next = _rollover_series(
-        data.previous_day, data.current_day, data.next_day, **rollover_kwargs
+        data.previous_day,
+        data.current_day,
+        data.next_day,
+        prev_date=prev_date,
+        curr_date=curr_date,
+        next_date=next_date,
+        today_str=today_str,
+        yesterday_str=yesterday_str,
     )
     h_slots_prev, h_slots_curr, h_slots_next = _rollover_series(
         data.hourly_slots_previous_day,
         data.hourly_slots_current_day,
         data.hourly_slots_next_day,
-        **rollover_kwargs,
+        prev_date=prev_date,
+        curr_date=curr_date,
+        next_date=next_date,
+        today_str=today_str,
+        yesterday_str=yesterday_str,
     )
     q_prev, q_curr, q_next = _rollover_series(
         data.quarter_hourly_previous_day,
         data.quarter_hourly_current_day,
         data.quarter_hourly_next_day,
-        **rollover_kwargs,
+        prev_date=prev_date,
+        curr_date=curr_date,
+        next_date=next_date,
+        today_str=today_str,
+        yesterday_str=yesterday_str,
     )
     q_slots_prev, q_slots_curr, q_slots_next = _rollover_series(
         data.quarter_hourly_slots_previous_day,
         data.quarter_hourly_slots_current_day,
         data.quarter_hourly_slots_next_day,
-        **rollover_kwargs,
+        prev_date=prev_date,
+        curr_date=curr_date,
+        next_date=next_date,
+        today_str=today_str,
+        yesterday_str=yesterday_str,
     )
 
     h_current_price = _find_active_price(
@@ -646,11 +658,10 @@ def _synthesize_slots(
     slots: list[PriceSlot] = []
     seen_utc: set[int] = set()
     for entry in entries:
-        naive = datetime.strptime(
+        t0 = datetime.strptime(
             f"{entry['date']} {entry['time']}", "%Y-%m-%d %H:%M"
-        )
-        t0 = naive.replace(tzinfo=local_tz, fold=0)
-        t1 = naive.replace(tzinfo=local_tz, fold=1)
+        ).replace(tzinfo=local_tz, fold=0)
+        t1 = t0.replace(fold=1)
         t0_utc = t0.astimezone(UTC)
         if t0.utcoffset() != t1.utcoffset() and int(t0_utc.timestamp()) in seen_utc:
             start_local = t1

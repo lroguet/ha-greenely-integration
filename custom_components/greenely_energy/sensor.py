@@ -21,12 +21,20 @@ from .const import DEFAULT_CURRENCY
 from .coordinator import GreenelyPricesCoordinator, GreenelyStatisticsCoordinator
 from .entity import GreenelyEntity
 from .prices import PRICE_LEVEL_OPTIONS, GreenelyPricesData, PriceEntry
+from .statistics import GreenelyStatisticsData
 
 PARALLEL_UPDATES = 0
 
-PRICE_SCHEDULE_UNRECORDED_ATTRIBUTES = frozenset(
-    {"current_day", "next_day", "previous_day"}
+PRICE_UNRECORDED_ATTRIBUTES = frozenset(
+    {
+        "current_day",
+        "next_day",
+        "previous_day",
+        "price_ratio",
+        "reference_average",
+    }
 )
+PRICE_SCHEDULE_UNRECORDED_ATTRIBUTES = PRICE_UNRECORDED_ATTRIBUTES
 
 
 def _build_price_schedule_attributes(
@@ -192,16 +200,18 @@ class GreenelyYesterdayUsageSensor(
     @property
     def native_value(self) -> float | None:
         """Return yesterday's total electricity usage in kWh."""
-        if self.coordinator.data is None:
+        data: GreenelyStatisticsData | None = self.coordinator.data
+        if data is None:
             return None
-        return self.coordinator.data.yesterday_usage_kwh
+        return data.yesterday_usage_kwh
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return the date that the yesterday total represents."""
-        if self.coordinator.data is None or self.coordinator.data.yesterday_date is None:
+        data: GreenelyStatisticsData | None = self.coordinator.data
+        if data is None or data.yesterday_date is None:
             return {}
-        return {"date": self.coordinator.data.yesterday_date.isoformat()}
+        return {"date": data.yesterday_date.isoformat()}
 
 
 class GreenelyPricesSensor(
@@ -210,7 +220,7 @@ class GreenelyPricesSensor(
     """Sensor exposing Greenely hourly or quarter-hourly spot prices or price levels."""
 
     entity_description: GreenelyPricesSensorEntityDescription
-    _unrecorded_attributes = PRICE_SCHEDULE_UNRECORDED_ATTRIBUTES
+    _unrecorded_attributes = PRICE_UNRECORDED_ATTRIBUTES
 
     def __init__(
         self,
@@ -231,13 +241,15 @@ class GreenelyPricesSensor(
     @property
     def native_value(self) -> float | str | None:
         """Return the sensor value from coordinator data."""
-        if self.coordinator.data is None:
+        data: GreenelyPricesData | None = self.coordinator.data
+        if data is None:
             return None
-        return self.entity_description.value_fn(self.coordinator.data)
+        return self.entity_description.value_fn(data)
 
     @property
     def extra_state_attributes(self) -> dict[str, Any]:
         """Return structured attributes for this price or price-level sensor."""
-        if self.coordinator.data is None:
+        data: GreenelyPricesData | None = self.coordinator.data
+        if data is None:
             return {}
-        return self.entity_description.attrs_fn(self.coordinator.data)
+        return self.entity_description.attrs_fn(data)

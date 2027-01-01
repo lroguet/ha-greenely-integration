@@ -1,6 +1,6 @@
 # Automation & Helper Examples
 
-This guide provides ready-to-use Home Assistant template helpers, threshold-free automations using `sensor.greenely_energy_price_level`, and examples for querying spot prices with the `greenely_energy.get_prices` response action (automatically populated once Greenely publishes day-ahead prices, typically around 13:00–14:00).
+This guide provides ready-to-use Home Assistant template helpers, threshold-free automations using `sensor.greenely_energy_price_level`, and examples for querying spot prices with the `greenely_energy.get_prices` response action (automatically populated once Greenely publishes day-ahead prices, typically around 13:00–14:00 CET/CEST, or 14:00–15:00 EET/EEST in Finland).
 
 For dashboard cards and daily summary template sensors, see [dashboards.md](dashboards.md).
 
@@ -59,9 +59,10 @@ Surface the cheapest upcoming start time for a **1h 15m** (`5 × 15-minute` slot
 4. Click **Submit**, then open your **Overview** dashboard, click the **Edit** (pencil) icon, and add `sensor.dishwasher_best_start` to **Favorites**.
 
 **How it behaves & how to customize:**
-- Once tomorrow's prices publish (~13:00–14:00) through `04:45`, it displays the cheapest start time and window average (e.g., `02:15 (0.42 SEK)` or `Now (0.55 SEK)`). Between `04:46` and when tomorrow's prices arrive, it displays `Waiting for prices`.
+- Once tomorrow's prices publish (~13:00–14:00 CET/CEST, or 14:00–15:00 EET/EEST in Finland) through `04:45`, it displays the cheapest start time and window average (e.g., `02:15 (0.42 SEK)` or `Now (0.55 SEK)`). Between `04:46` and when tomorrow's prices arrive, it displays `Waiting for prices`.
 - To match a different cycle length or deadline, adjust `slots_needed` / `timedelta(minutes=75)` (15 minutes per slot) and `today_at('06:00')`.
 - To show only the start time without the average price, replace `{{ start_label }} ({{ '%.2f' | format(ns.best.avg) }} {{ unit }})` with `{{ start_label }}`.
+- **Cross-timezone setups:** Attribute-based Jinja templates (`current_day`, `next_day`) contain local facility dates and times without UTC offsets. If your Home Assistant instance runs in a different timezone than your Greenely facility, use the `greenely_energy.get_prices` action (Section 3 below) instead, which returns explicit ISO 8601 timestamps with offsets.
 
 ---
 

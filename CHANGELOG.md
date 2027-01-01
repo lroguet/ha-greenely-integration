@@ -144,3 +144,16 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - Automatic Home Assistant reauthentication flow (`async_step_reauth`) when Greenely credentials become invalid, separating authentication errors from transient network outages.
 - English (`en`) and Swedish (`sv`) UI and entity translations.
 - Home Assistant Marketplace metadata (`hacs.json`, `manifest.json`) and GitHub Actions CI workflows for `hassfest`, `hacs/action`, and unit tests.
+
+[1.3.6-beta.1]: https://github.com/lroguet/ha-greenely-integration/compare/v1.3.5...v1.3.6-beta.1
+[1.3.5]: https://github.com/lroguet/ha-greenely-integration/compare/v1.3.4...v1.3.5
+[1.3.4]: https://github.com/lroguet/ha-greenely-integration/compare/v1.3.3...v1.3.4
+[1.3.3]: https://github.com/lroguet/ha-greenely-integration/compare/v1.3.2...v1.3.3
+[1.3.2]: https://github.com/lroguet/ha-greenely-integration/compare/v1.3.1...v1.3.2
+[1.3.1]: https://github.com/lroguet/ha-greenely-integration/compare/v1.3.0...v1.3.1
+[1.3.0]: https://github.com/lroguet/ha-greenely-integration/compare/v1.2.0...v1.3.0
+[1.2.0]: https://github.com/lroguet/ha-greenely-integration/compare/v1.1.0...v1.2.0
+[1.1.0]: https://github.com/lroguet/ha-greenely-integration/compare/v1.0.2...v1.1.0
+[1.0.2]: https://github.com/lroguet/ha-greenely-integration/compare/v1.0.1...v1.0.2
+[1.0.1]: https://github.com/lroguet/ha-greenely-integration/compare/v1.0.0...v1.0.1
+[1.0.0]: https://github.com/lroguet/ha-greenely-integration/releases/tag/v1.0.0

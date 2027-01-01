@@ -25,10 +25,13 @@ jobs:
           python-version: "3.13"
 
       - name: Install dependencies
-        run: pip install pytest pytest-cov ruff
+        run: pip install pytest pytest-cov ruff mypy pyyaml
 
       - name: Lint with Ruff
         run: ruff check custom_components tests
+
+      - name: Type check with Mypy
+        run: mypy
 
       - name: Run tests
         run: >

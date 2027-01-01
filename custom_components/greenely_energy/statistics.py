@@ -2,9 +2,11 @@
 
 from __future__ import annotations
 
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from datetime import UTC, date, datetime, timedelta, tzinfo
 import hashlib
+import itertools
 import logging
 import math
 import re
@@ -127,14 +129,16 @@ def _parse_aware_iso(raw: Any) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
-def _parse_naive_localtime(raw: Any) -> datetime | None:
-    """Parse Greenely's naive localtime string into a naive datetime."""
+def _parse_naive_localtime(
+    raw: Any, local_tz: tzinfo | None = None
+) -> datetime | None:
+    """Parse Greenely's naive localtime string, attaching local_tz when provided."""
     if not isinstance(raw, str):
         return None
     text = raw.strip()
     for fmt in ("%Y-%m-%d %H:%M", "%Y-%m-%d %H:%M:%S", "%Y-%m-%dT%H:%M:%S"):
         try:
-            return datetime.strptime(text, fmt)
+            return datetime.strptime(text, fmt).replace(tzinfo=local_tz, fold=0)
         except ValueError:
             continue
     return None
@@ -180,18 +184,19 @@ def parse_hourly_entries(
         )
 
         if dt_utc is None:
-            naive_local = _parse_naive_localtime(item.get("localtime"))
-            if naive_local is None:
+            t0 = _parse_naive_localtime(item.get("localtime"), local_tz)
+            if t0 is None:
                 continue
-            t0 = naive_local.replace(tzinfo=local_tz, fold=0)
             t0_utc = t0.astimezone(UTC)
-            if t0_utc.astimezone(local_tz).replace(tzinfo=None) != naive_local:
+            if t0_utc.astimezone(local_tz).replace(tzinfo=None) != t0.replace(
+                tzinfo=None
+            ):
                 _LOGGER.debug(
                     "Skipping non-existent DST localtime from Greenely: %s",
-                    naive_local,
+                    t0,
                 )
                 continue
-            t1 = naive_local.replace(tzinfo=local_tz, fold=1)
+            t1 = t0.replace(fold=1)
             t0_ts = int(t0_utc.timestamp())
             if t0.utcoffset() != t1.utcoffset() and t0_ts in seen_naive_utc:
                 dt_utc = t1.astimezone(UTC)
@@ -300,7 +305,7 @@ def _parse_stat_start_ts(raw_start: Any) -> int | None:
 
 
 def extract_hourly_sums(
-    period_stats: dict[str, list[dict[str, Any]]] | None,
+    period_stats: Mapping[str, Sequence[Mapping[str, Any]]] | None,
     statistic_id: str,
 ) -> list[tuple[int, float]]:
     """Extract sorted, deduplicated (start_ts, sum) pairs from statistics_during_period."""
@@ -316,6 +321,7 @@ def extract_hourly_sums(
             start_ts is None
             or isinstance(raw_sum, bool)
             or not isinstance(raw_sum, (int, float))
+            or not math.isfinite(raw_sum)
         ):
             continue
         by_ts[start_ts] = float(raw_sum)
@@ -344,7 +350,7 @@ def has_hourly_gap(stored_sums: list[tuple[int, float]]) -> bool:
     """Return True if any consecutive stored rows are more than one hour apart."""
     return any(
         curr_ts - prev_ts > 3600
-        for (prev_ts, _), (curr_ts, _) in zip(stored_sums, stored_sums[1:], strict=False)
+        for (prev_ts, _), (curr_ts, _) in itertools.pairwise(stored_sums)
     )
 
 
@@ -407,8 +413,57 @@ def build_reconciled_statistic_data(
     ]
 
 
+def build_backfill_shifted_statistic_data(
+    historical_entries: list[tuple[datetime, float]],
+    existing_rows: list[tuple[int, float]],
+    *,
+    max_start_utc: datetime | None = None,
+) -> list[StatisticData]:
+    """Merge older historical entries before existing LTS rows without sum discontinuity."""
+    if not existing_rows:
+        return build_statistic_data(
+            historical_entries,
+            None,
+            0.0,
+            max_start_utc=max_start_utc,
+        )
+
+    sorted_existing = sorted(existing_rows, key=lambda pair: pair[0])
+    first_existing_ts = sorted_existing[0][0]
+    earlier_entries = [
+        (dt_utc, value)
+        for dt_utc, value in historical_entries
+        if int(dt_utc.timestamp()) < first_existing_ts
+    ]
+    historical_stats = build_statistic_data(
+        earlier_entries,
+        None,
+        0.0,
+        max_start_utc=max_start_utc,
+    )
+    if not historical_stats:
+        return []
+
+    offset = float(historical_stats[-1].get("sum") or 0.0)
+    shifted_existing_stats: list[StatisticData] = []
+    prev_old_sum = 0.0
+    for ts_int, old_sum in sorted_existing:
+        hour_delta = round(old_sum - prev_old_sum, 6)
+        prev_old_sum = old_sum
+        shifted_sum = round(offset + old_sum, 6)
+        shifted_existing_stats.append(
+            StatisticData(
+                start=datetime.fromtimestamp(ts_int, tz=UTC),
+                state=hour_delta,
+                sum=shifted_sum,
+            )
+        )
+
+    return [*historical_stats, *shifted_existing_stats]
+
+
 def extract_last_stat(
-    last_stats: dict[str, list[dict[str, Any]]] | None,
+    last_stats: Mapping[str, Sequence[Mapping[str, Any]]] | None,
     statistic_id: str,
 ) -> tuple[int | None, float]:
     """Extract (last_start_ts, last_sum) from get_last_statistics output."""

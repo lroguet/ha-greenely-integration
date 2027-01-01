@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 from datetime import UTC, date, datetime, timedelta
 import importlib
+import itertools
+from types import MappingProxyType
 import unittest
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -349,6 +351,9 @@ class TestStatisticsHelpers(unittest.TestCase):
                 {"start": int(dt_2.timestamp()) + 3600, "sum": None},
                 {"start": int(dt_2.timestamp()) + 7200, "sum": True},
                 {"start": int(dt_2.timestamp()) + 10800, "sum": "nan"},
+                {"start": int(dt_2.timestamp()) + 14400, "sum": float("nan")},
+                {"start": int(dt_2.timestamp()) + 18000, "sum": float("inf")},
+                {"start": int(dt_2.timestamp()) + 21600, "sum": float("-inf")},
             ]
         }
         extracted = stats_mod.extract_hourly_sums(period_stats, "s1")
@@ -359,6 +364,23 @@ class TestStatisticsHelpers(unittest.TestCase):
                 (int(dt_1.timestamp()), 2.5),
                 (int(dt_2.timestamp()), 3.5),
             ],
+        )
+
+        # Accepts read-only Mapping / Sequence inputs (e.g. HA Recorder StatisticsRow)
+        readonly_stats = MappingProxyType(
+            {
+                "s1": (
+                    MappingProxyType({"start": int(dt_0.timestamp()), "sum": 1.25}),
+                )
+            }
+        )
+        self.assertEqual(
+            stats_mod.extract_hourly_sums(readonly_stats, "s1"),
+            [(int(dt_0.timestamp()), 1.25)],
+        )
+        self.assertEqual(
+            stats_mod.extract_last_stat(readonly_stats, "s1"),
+            (int(dt_0.timestamp()), 1.25),
         )
 
         self.assertEqual(
@@ -512,6 +534,176 @@ class TestStatisticsHelpers(unittest.TestCase):
             [(h3, 13.0)],
         )
 
+    def test_build_backfill_shifted_statistic_data(self) -> None:
+        h0 = datetime(2026, 11, 20, 0, 0, tzinfo=UTC)
+        h1 = datetime(2026, 11, 20, 1, 0, tzinfo=UTC)
+        h2 = datetime(2026, 11, 20, 2, 0, tzinfo=UTC)
+        h3 = datetime(2026, 11, 20, 3, 0, tzinfo=UTC)
+        h4 = datetime(2026, 11, 20, 4, 0, tzinfo=UTC)
+        h5 = datetime(2026, 11, 20, 5, 0, tzinfo=UTC)
+
+        # 1. Empty existing_rows delegates to build_statistic_data (including max_start_utc)
+        delegated = stats_mod.build_backfill_shifted_statistic_data(
+            [(h1, 2.0), (h0, 1.0), (h2, 3.0)],
+            [],
+            max_start_utc=h2,
+        )
+        self.assertEqual(
+            [(row["start"], row["state"], row["sum"]) for row in delegated],
+            [
+                (h0 - timedelta(hours=1), 0.0, 0.0),
+                (h0, 1.0, 1.0),
+                (h1, 3.0, 3.0),
+            ],
+        )
+
+        # 2. Non-empty existing_rows (with anchor 0.0) + earlier historical entries + overlap excluded
+        existing_with_anchor = [
+            (int(h2.timestamp()), 0.0),
+            (int(h3.timestamp()), 1.5),
+            (int(h4.timestamp()), 3.25),
+            (int(h5.timestamp()), 4.0),
+        ]
+        historical_with_overlap = [
+            (h1, 2.5),
+            (h0, 1.25),
+            (h2, 9.99),  # == first_existing_ts, must be excluded
+            (h3, 8.88),  # > first_existing_ts, must be excluded
+        ]
+        merged = stats_mod.build_backfill_shifted_statistic_data(
+            historical_with_overlap,
+            existing_with_anchor,
+        )
+        # Anchor(h0-1h) + h0 + h1 (3 historical rows) + 4 shifted existing rows = 7 rows
+        self.assertEqual(len(merged), 7)
+        historical_part = merged[:3]
+        shifted_part = merged[3:]
+        self.assertEqual(
+            [(row["start"], row["sum"]) for row in historical_part],
+            [
+                (h0 - timedelta(hours=1), 0.0),
+                (h0, 1.25),
+                (h1, 3.75),
+            ],
+        )
+        self.assertEqual(
+            [(row["start"], row["state"], row["sum"]) for row in shifted_part],
+            [
+                (h2, 0.0, 3.75),
+                (h3, 1.5, 5.25),
+                (h4, 1.75, 7.0),
+                (h5, 0.75, 7.75),
+            ],
+        )
+        # Zero discontinuity across boundary and every shifted step matches its delta
+        self.assertEqual(
+            round(shifted_part[0]["sum"] - historical_part[-1]["sum"], 6),
+            shifted_part[0]["state"],
+        )
+        for prev_row, curr_row in itertools.pairwise(shifted_part):
+            self.assertEqual(
+                round(curr_row["sum"] - prev_row["sum"], 6),
+                curr_row["state"],
+            )
+
+        # 3. Non-empty existing_rows starting directly at non-zero cumulative sum
+        existing_no_anchor = [
+            (int(h3.timestamp()), 1.5),
+            (int(h4.timestamp()), 3.5),
+        ]
+        merged_no_anchor = stats_mod.build_backfill_shifted_statistic_data(
+            [(h0, 2.0), (h1, 1.0)],
+            existing_no_anchor,
+        )
+        hist_no_anchor = merged_no_anchor[:3]
+        shift_no_anchor = merged_no_anchor[3:]
+        self.assertEqual(hist_no_anchor[-1]["sum"], 3.0)
+        self.assertEqual(
+            [(row["start"], row["state"], row["sum"]) for row in shift_no_anchor],
+            [
+                (h3, 1.5, 4.5),
+                (h4, 2.0, 6.5),
+            ],
+        )
+        self.assertEqual(
+            round(shift_no_anchor[0]["sum"] - hist_no_anchor[-1]["sum"], 6),
+            shift_no_anchor[0]["state"],
+        )
+
+        # 4. No earlier historical entries -> []
+        self.assertEqual(
+            stats_mod.build_backfill_shifted_statistic_data([], existing_with_anchor),
+            [],
+        )
+        self.assertEqual(
+            stats_mod.build_backfill_shifted_statistic_data(
+                [(h2, 1.0), (h3, 2.0)],
+                existing_with_anchor,
+            ),
+            [],
+        )
+
+        # 5. max_start_utc filtering on historical entries
+        filtered_by_max = stats_mod.build_backfill_shifted_statistic_data(
+            [(h0, 1.0), (h1, 2.0)],
+            existing_with_anchor,
+            max_start_utc=h1,
+        )
+        self.assertEqual(
+            [(row["start"], row["state"], row["sum"]) for row in filtered_by_max],
+            [
+                (h0 - timedelta(hours=1), 0.0, 0.0),
+                (h0, 1.0, 1.0),
+                (h2, 0.0, 1.0),
+                (h3, 1.5, 2.5),
+                (h4, 1.75, 4.25),
+                (h5, 0.75, 5.0),
+            ],
+        )
+        # All earlier historical entries excluded by max_start_utc -> []
+        self.assertEqual(
+            stats_mod.build_backfill_shifted_statistic_data(
+                [(h0, 1.0), (h1, 2.0)],
+                existing_with_anchor,
+                max_start_utc=h0,
+            ),
+            [],
+        )
+
+        # 6. Negative cost values (spot price credits) preserved accurately across shift
+        negative_historical = [(h0, 0.5), (h1, -1.75)]  # offset = -1.25
+        negative_existing = [
+            (int(h2.timestamp()), 0.0),
+            (int(h3.timestamp()), -0.4),
+            (int(h4.timestamp()), 0.85),
+        ]
+        merged_negative = stats_mod.build_backfill_shifted_statistic_data(
+            negative_historical,
+            negative_existing,
+        )
+        self.assertEqual(
+            [(row["start"], row["state"], row["sum"]) for row in merged_negative],
+            [
+                (h0 - timedelta(hours=1), 0.0, 0.0),
+                (h0, 0.5, 0.5),
+                (h1, -1.25, -1.25),
+                (h2, 0.0, -1.25),
+                (h3, -0.4, -1.65),
+                (h4, 1.25, -0.4),
+            ],
+        )
+        neg_hist = merged_negative[:3]
+        neg_shifted = merged_negative[3:]
+        self.assertEqual(
+            round(neg_shifted[0]["sum"] - neg_hist[-1]["sum"], 6),
+            neg_shifted[0]["state"],
+        )
+        for prev_row, curr_row in itertools.pairwise(neg_shifted):
+            self.assertEqual(
+                round(curr_row["sum"] - prev_row["sum"], 6),
+                curr_row["state"],
+            )
+
 
 class TestStatisticsCoordinator(unittest.TestCase):
     """Tests for chunked backfill, yesterday total, up-to-date skip, and errors."""
@@ -538,6 +730,11 @@ class TestStatisticsCoordinator(unittest.TestCase):
                     # Future hour must be excluded:
                     "5": {"localtime": "2026-11-28 15:00", "usage": None},
                 }
+            if end == date(2026, 11, 21):
+                return {
+                    "0": {"localtime": "2026-11-19 22:00", "usage": 2000},
+                    "1": {"localtime": "2026-11-19 23:00", "usage": 3000},
+                }
             return {}
 
         api.async_get_hourly_usage.side_effect = fake_get_hourly_usage
@@ -553,24 +750,38 @@ class TestStatisticsCoordinator(unittest.TestCase):
         fixed_now = datetime(2026, 11, 28, 14, 51, tzinfo=STOCKHOLM)
         add_mock = MagicMock()
 
-        with (
-            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
-            patch.object(coord_mod, "get_last_statistics", return_value={}),
-            patch.object(coord_mod, "async_add_external_statistics", add_mock),
-        ):
-            data = asyncio.run(coord.async_refresh())
+        async def _run_initial_and_background():
+            with (
+                patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+                patch.object(coord_mod, "get_last_statistics", return_value={}),
+                patch.object(coord_mod, "statistics_during_period", return_value={}),
+                patch.object(coord_mod, "async_add_external_statistics", add_mock),
+            ):
+                data = await coord.async_refresh()
+                # Synchronous initial sync only fetched the recent 7-day window (1 chunk!)
+                self.assertEqual(
+                    requested_chunks, [(date(2026, 11, 21), date(2026, 11, 29))]
+                )
+                self.assertTrue(coord._backfill_tasks)
+                # Await background historical backfill tasks
+                await asyncio.gather(*coord._backfill_tasks)
+                return data
 
-        # 366-day range (Nov 28 2025 -> Nov 29 2026) split into 5 chunks of <= 90 days
+        data = asyncio.run(_run_initial_and_background())
+
+        # Initial 7-day chunk + 4 historical chunks covering 358 days (Nov 28 2025 -> Nov 21 2026)
         self.assertEqual(len(requested_chunks), 5)
-        self.assertEqual(requested_chunks[0][0], date(2025, 11, 28))
-        self.assertEqual(requested_chunks[-1][1], date(2026, 11, 29))
+        self.assertEqual(requested_chunks[0], (date(2026, 11, 21), date(2026, 11, 29)))
+        self.assertEqual(requested_chunks[1][0], date(2025, 11, 28))
+        self.assertEqual(requested_chunks[-1][1], date(2026, 11, 21))
 
         # Yesterday (Nov 27) total derived from hourly entries without extra API calls!
         self.assertEqual(data.yesterday_date, date(2026, 11, 27))
         self.assertEqual(data.yesterday_usage_kwh, 2.5)
 
-        add_mock.assert_called_once()
-        _, metadata, rows = add_mock.call_args.args
+        # Two writes: initial 7-day sync + shifted historical backfill (continuous cumulative sums!)
+        self.assertEqual(add_mock.call_count, 2)
+        _, metadata, rows = add_mock.call_args_list[0].args
         self.assertEqual(
             metadata["statistic_id"], "greenely_energy:999_electricity_consumption"
         )
@@ -578,6 +789,12 @@ class TestStatisticsCoordinator(unittest.TestCase):
         self.assertEqual(len(rows), 5)
         self.assertEqual(rows[-1]["start"], datetime(2026, 11, 28, 12, 0, tzinfo=UTC))
         self.assertEqual(rows[-1]["sum"], 6.0)
+
+        # Second write merged historical (2.0 + 3.0 = 5.0 kWh) before initial rows (+6.0 -> 11.0 kWh)
+        _, _, shifted_rows = add_mock.call_args_list[1].args
+        self.assertEqual(shifted_rows[-1]["start"], datetime(2026, 11, 28, 12, 0, tzinfo=UTC))
+        self.assertEqual(shifted_rows[-1]["sum"], 11.0)
+        self.assertFalse(coord._backfill_tasks)
 
         # Fresh coordinator (simulating HA restart) when already caught up:
         # skips API call AND falls back to recorder statistics_during_period for yesterday!
@@ -879,10 +1096,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
         api.async_ensure_auth = AsyncMock()
         api.async_get_hourly_usage = AsyncMock()
         api.async_get_hourly_cost = AsyncMock()
-        api.async_get_hourly_usage.side_effect = [
-            {"0": {"localtime": "2026-01-01 00:00", "usage": 500}},
-            None,
-        ]
+        api.async_get_hourly_usage.return_value = None
 
         coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass,
@@ -898,10 +1112,28 @@ class TestStatisticsCoordinator(unittest.TestCase):
             patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
             patch.object(coord_mod, "get_last_statistics", return_value={}),
             patch.object(coord_mod, "async_add_external_statistics", add_mock),
+            self.assertRaises(UpdateFailed),
         ):
-            with self.assertRaises(UpdateFailed):
-                asyncio.run(coord._async_update_data())
+            asyncio.run(coord._async_update_data())
 
+        add_mock.assert_not_called()
+        self.assertFalse(coord._backfill_tasks)
+
+        # Multi-chunk fetch failing on chunk 2 raises UpdateFailed without partial write
+        api.async_get_hourly_usage.side_effect = [
+            {"0": {"localtime": "2026-06-01 00:00", "usage": 500}},
+            None,
+        ]
+        with self.assertRaises(UpdateFailed):
+            asyncio.run(
+                coord._async_fetch_chunked_hourly(
+                    fetch_fn=api.async_get_hourly_usage,
+                    start_date=date(2026, 6, 1),
+                    end_date=date(2026, 11, 20),
+                    value_key="usage",
+                    local_tz=STOCKHOLM,
+                )
+            )
         add_mock.assert_not_called()
 
     def test_consumption_and_cost_synced_together(self) -> None:
@@ -1444,19 +1676,28 @@ class TestStatisticsCoordinator(unittest.TestCase):
         )
         now_1 = datetime(2026, 12, 9, 16, 15, 0, tzinfo=STOCKHOLM)
 
-        # Poll 1: empty cost history runs full 365-day chunked backfill (5 chunks) once and logs INFO
-        with (
-            patch.object(coord_mod.dt_util, "now", return_value=now_1),
-            patch.object(coord_mod, "get_last_statistics", return_value={}),
-            patch.object(coord_mod, "async_add_external_statistics"),
-            self.assertLogs(
-                "custom_components.greenely_energy.coordinator", level="INFO"
-            ) as cm_info,
-        ):
-            asyncio.run(coord.async_refresh())
+        # Poll 1: empty cost history runs 7-day sync + background historical backfill once and logs INFO
+        async def _run_empty_poll1():
+            with (
+                patch.object(coord_mod.dt_util, "now", return_value=now_1),
+                patch.object(coord_mod, "get_last_statistics", return_value={}),
+                patch.object(coord_mod, "statistics_during_period", return_value={}),
+                patch.object(coord_mod, "async_add_external_statistics"),
+                self.assertLogs(
+                    "custom_components.greenely_energy.coordinator", level="INFO"
+                ) as cm_info,
+            ):
+                await coord.async_refresh()
+                await asyncio.gather(*coord._backfill_tasks)
+            return cm_info
+
+        cm_info = asyncio.run(_run_empty_poll1())
         self.assertEqual(len(cost_ranges), 5)
-        self.assertEqual(cost_ranges[0][0], date(2025, 12, 9))
-        self.assertTrue(any("Backfilling 365 days" in msg for msg in cm_info.output))
+        self.assertEqual(cost_ranges[0], (date(2026, 12, 2), date(2026, 12, 10)))
+        self.assertEqual(cost_ranges[1][0], date(2025, 12, 9))
+        self.assertTrue(
+            any("Backfilling 365 days of historical" in msg for msg in cm_info.output)
+        )
 
         # Poll 2 (still no LTS rows): only fetches recent 7-day lookback (1 request) with no INFO log
         cost_ranges.clear()
@@ -1471,15 +1712,42 @@ class TestStatisticsCoordinator(unittest.TestCase):
         ):
             asyncio.run(coord.async_refresh())
         self.assertEqual(cost_ranges, [(date(2026, 12, 2), date(2026, 12, 10))])
+        self.assertFalse(coord._backfill_tasks)
 
-        # Transient failure on first cost backfill does NOT skip full backfill on recovery,
-        # and does not repeat the INFO backfill log on retry
+        # Short backfill (<= 7 days): completes synchronously with NO background task and logs INFO once
+        short_api = MagicMock()
+        short_api.async_get_hourly_usage = AsyncMock(return_value={})
+        short_api.async_get_hourly_cost = AsyncMock(return_value={})
+        short_coord = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass, api=short_api, facility_id="44", backfill_days=7
+        )
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=now_1),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics"),
+            self.assertLogs(
+                "custom_components.greenely_energy.coordinator", level="INFO"
+            ) as cm_short,
+        ):
+            asyncio.run(short_coord.async_refresh())
+        self.assertFalse(short_coord._backfill_tasks)
+        self.assertTrue(any("Backfilling 7 days" in msg for msg in cm_short.output))
+
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=now_2),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics"),
+            self.assertNoLogs(
+                "custom_components.greenely_energy.coordinator", level="INFO"
+            ),
+        ):
+            asyncio.run(short_coord.async_refresh())
+
+        # Transient failure on first cost sync does NOT skip full backfill on recovery
         retry_api = MagicMock()
+        retry_api.async_ensure_auth = AsyncMock()
         retry_api.async_get_hourly_usage = AsyncMock()
         retry_api.async_get_hourly_cost = AsyncMock()
-        api.async_ensure_auth = AsyncMock()
-        api.async_get_hourly_usage = AsyncMock()
-        api.async_get_hourly_cost = AsyncMock()
         retry_api.async_get_hourly_usage.return_value = {}
         retry_cost_ranges: list[tuple[date, date]] = []
         fail_first_cost_call = True
@@ -1497,29 +1765,34 @@ class TestStatisticsCoordinator(unittest.TestCase):
             hass=hass, api=retry_api, facility_id="43", backfill_days=365
         )
 
-        with (
-            patch.object(coord_mod.dt_util, "now", return_value=now_1),
-            patch.object(coord_mod, "get_last_statistics", return_value={}),
-            patch.object(coord_mod, "async_add_external_statistics"),
-        ):
-            asyncio.run(retry_coord.async_refresh())
-        self.assertEqual(len(retry_cost_ranges), 1)
+        async def _run_retry_flow():
+            with (
+                patch.object(coord_mod.dt_util, "now", return_value=now_1),
+                patch.object(coord_mod, "get_last_statistics", return_value={}),
+                patch.object(coord_mod, "statistics_during_period", return_value={}),
+                patch.object(coord_mod, "async_add_external_statistics"),
+            ):
+                await retry_coord.async_refresh()
+                await asyncio.gather(*retry_coord._backfill_tasks)
+            self.assertEqual(len(retry_cost_ranges), 1)
 
-        retry_cost_ranges.clear()
-        with (
-            patch.object(coord_mod.dt_util, "now", return_value=now_2),
-            patch.object(coord_mod, "get_last_statistics", return_value={}),
-            patch.object(coord_mod, "async_add_external_statistics"),
-            self.assertLogs(
-                "custom_components.greenely_energy.coordinator", level="INFO"
-            ) as cm_recover,
-        ):
-            asyncio.run(retry_coord.async_refresh())
-        # Full 5-chunk backfill ran upon recovery, without repeating Backfilling INFO log
+            retry_cost_ranges.clear()
+            with (
+                patch.object(coord_mod.dt_util, "now", return_value=now_2),
+                patch.object(coord_mod, "get_last_statistics", return_value={}),
+                patch.object(coord_mod, "statistics_during_period", return_value={}),
+                patch.object(coord_mod, "async_add_external_statistics"),
+                self.assertLogs(
+                    "custom_components.greenely_energy.coordinator", level="INFO"
+                ) as cm_recover,
+            ):
+                await retry_coord.async_refresh()
+                await asyncio.gather(*retry_coord._backfill_tasks)
+            return cm_recover
+
+        cm_recover = asyncio.run(_run_retry_flow())
+        # Full 5-chunk backfill (1 sync + 4 historical) ran upon recovery
         self.assertEqual(len(retry_cost_ranges), 5)
-        self.assertFalse(
-            any("Backfilling 365 days" in msg for msg in cm_recover.output)
-        )
         self.assertTrue(any("recovered" in msg for msg in cm_recover.output))
 
     def test_parse_hourly_entries_dst_spring_placeholder_and_out_of_order_safety(
@@ -1742,6 +2015,235 @@ class TestStatisticsCoordinator(unittest.TestCase):
         self.assertEqual(args[1], datetime(2026, 12, 3, 22, 0, tzinfo=UTC))
         self.assertEqual(args[2], datetime(2026, 12, 4, 22, 0, tzinfo=UTC))
         self.assertEqual(args[4], "hour")
+
+        # Recorder failure while resolving yesterday usage returns None cleanly
+        with patch.object(
+            coord_mod,
+            "statistics_during_period",
+            side_effect=RuntimeError("recorder unavailable"),
+        ):
+            failed_resolved = asyncio.run(
+                coord._async_resolve_yesterday_usage(
+                    consumption_id="greenely_energy:701_electricity_consumption",
+                    fetched_entries=None,
+                    yesterday_local=date(2026, 12, 4),
+                    local_tz=HELSINKI,
+                )
+            )
+        self.assertIsNone(failed_resolved)
+
+    def test_pending_initial_import_expires_after_timeout(self) -> None:
+        hass = HomeAssistant()
+        api = MagicMock()
+        api.async_get_hourly_usage = AsyncMock(
+            return_value={
+                "0": {"localtime": "2026-11-27 22:00", "usage": 1000},
+            }
+        )
+        api.async_get_hourly_cost = AsyncMock(return_value={})
+        coord = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass, api=api, facility_id="101", backfill_days=7
+        )
+        fixed_now = datetime(2026, 11, 28, 14, 15, tzinfo=STOCKHOLM)
+        add_mock = MagicMock()
+
+        # Poll 1 at t=1000 writes initial rows and records pending timestamp
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(coord_mod.time, "monotonic", return_value=1000.0),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics", add_mock),
+        ):
+            asyncio.run(coord.async_refresh())
+        self.assertEqual(add_mock.call_count, 1)
+
+        # Poll 2 at t=1200 (within 600s timeout) skips sync
+        api.async_get_hourly_usage.reset_mock()
+        add_mock.reset_mock()
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(coord_mod.time, "monotonic", return_value=1200.0),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics", add_mock),
+        ):
+            asyncio.run(coord.async_refresh())
+        api.async_get_hourly_usage.assert_not_called()
+        add_mock.assert_not_called()
+
+        # Poll 3 at t=1700 (>600s timeout) expires pending guard, logs WARNING, and re-syncs
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(coord_mod.time, "monotonic", return_value=1700.0),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics", add_mock),
+            self.assertLogs(
+                "custom_components.greenely_energy.coordinator", level="WARNING"
+            ) as cm_warn,
+        ):
+            asyncio.run(coord.async_refresh())
+        api.async_get_hourly_usage.assert_called_once()
+        add_mock.assert_called_once()
+        self.assertTrue(
+            any("did not appear in recorder" in msg for msg in cm_warn.output)
+        )
+
+    def test_background_backfill_config_entry_errors_empty_recent_and_shutdown(
+        self,
+    ) -> None:
+        from homeassistant.config_entries import ConfigEntry
+
+        hass = HomeAssistant()
+        fixed_now = datetime(2026, 11, 28, 14, 15, tzinfo=STOCKHOLM)
+
+        # 1. Uses config_entry.async_create_background_task, reads recorder rows when available,
+        # and handles empty initial 7d sync where historical data IS present (sets _pending_initial_import)
+        async def _run_with_config_entry() -> None:
+            entry = ConfigEntry()
+            api = MagicMock()
+
+            def fake_usage(start: date, end: date):
+                if end == date(2026, 11, 29):
+                    return {"0": {"localtime": "2026-11-27 22:00", "usage": 1000}}
+                if end == date(2026, 11, 21):
+                    return {"0": {"localtime": "2026-11-19 22:00", "usage": 2000}}
+                return {}
+
+            def fake_cost(start: date, end: date):
+                # Recent 7d empty, historical has 1 entry
+                if end == date(2026, 11, 21):
+                    return {"0": {"localtime": "2026-11-19 22:00", "cost": 150000}}
+                return {}
+
+            api.async_get_hourly_usage = AsyncMock(side_effect=fake_usage)
+            api.async_get_hourly_cost = AsyncMock(side_effect=fake_cost)
+
+            coord = coord_mod.GreenelyStatisticsCoordinator(
+                hass=hass,
+                api=api,
+                facility_id="501",
+                backfill_days=30,
+                config_entry=entry,
+            )
+            add_mock = MagicMock()
+            consumption_id = "greenely_energy:501_electricity_consumption"
+            cost_id = "greenely_energy:501_electricity_cost"
+
+            # Recorder already flushed consumption rows, but has no cost rows
+            def fake_period(_h, _s, _e, stat_ids, _p, _u, _t):
+                sid = next(iter(stat_ids))
+                if sid == consumption_id:
+                    return {
+                        consumption_id: [
+                            {
+                                "start": datetime(2026, 11, 27, 20, 0, tzinfo=UTC),
+                                "sum": 0.0,
+                            },
+                            {
+                                "start": datetime(2026, 11, 27, 21, 0, tzinfo=UTC),
+                                "sum": 1.0,
+                            },
+                        ]
+                    }
+                return {}
+
+            with (
+                patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+                patch.object(coord_mod, "get_last_statistics", return_value={}),
+                patch.object(
+                    coord_mod, "statistics_during_period", side_effect=fake_period
+                ),
+                patch.object(coord_mod, "async_add_external_statistics", add_mock),
+            ):
+                await coord.async_refresh()
+                self.assertEqual(len(coord._backfill_tasks), 2)
+                # Poll again while background tasks are already scheduled -> no duplicate tasks!
+                await coord._async_sync_series(
+                    metadata=stats_mod.build_cost_metadata(cost_id, "Cost"),
+                    fetch_fn=api.async_get_hourly_cost,
+                    value_key="cost",
+                    now_local=fixed_now,
+                    local_tz=STOCKHOLM,
+                    scale_divisor=stats_mod.COST_SCALE_DIVISOR,
+                    allow_negative=True,
+                )
+                self.assertEqual(len(coord._backfill_tasks), 2)
+                await asyncio.gather(*coord._backfill_tasks)
+
+            self.assertIn(consumption_id, coord._backfill_completed)
+            self.assertIn(cost_id, coord._backfill_completed)
+            self.assertIn(cost_id, coord._pending_initial_import)
+            # Calling async_shutdown with no active tasks succeeds cleanly
+            await coord.async_shutdown()
+
+        asyncio.run(_run_with_config_entry())
+
+        # 2. Background backfill handles GreenelyAuthError and GreenelyConnectionError cleanly
+        async def _run_error_cases() -> None:
+            api_err = MagicMock()
+            api_err.async_get_hourly_usage = AsyncMock(
+                side_effect=[{}, api_mod.GreenelyAuthError("expired")]
+            )
+            api_err.async_get_hourly_cost = AsyncMock(
+                side_effect=[{}, api_mod.GreenelyConnectionError("offline")]
+            )
+            coord_err = coord_mod.GreenelyStatisticsCoordinator(
+                hass=hass, api=api_err, facility_id="502", backfill_days=30
+            )
+            with (
+                patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+                patch.object(coord_mod, "get_last_statistics", return_value={}),
+                patch.object(coord_mod, "async_add_external_statistics"),
+                self.assertLogs(
+                    "custom_components.greenely_energy.coordinator", level="WARNING"
+                ) as cm_warn,
+            ):
+                await coord_err.async_refresh()
+                await asyncio.gather(*coord_err._backfill_tasks)
+
+            self.assertTrue(any("authentication error" in m for m in cm_warn.output))
+            self.assertTrue(any("backfill" in m and "failed" in m for m in cm_warn.output))
+            # Auth error stays in _backfill_scheduled; connection error is discarded for retry
+            self.assertIn(
+                "greenely_energy:502_electricity_consumption",
+                coord_err._backfill_scheduled,
+            )
+            self.assertNotIn(
+                "greenely_energy:502_electricity_cost",
+                coord_err._backfill_scheduled,
+            )
+
+        asyncio.run(_run_error_cases())
+
+        # 3. async_shutdown() cancels active background backfill tasks cleanly
+        async def _run_shutdown_cancel() -> None:
+            started = asyncio.Event()
+            never_finishes = asyncio.Event()
+
+            async def slow_fetch(start: date, end: date):
+                if end == date(2026, 11, 29):
+                    return {}
+                started.set()
+                await never_finishes.wait()
+                return {}
+
+            api_slow = MagicMock()
+            api_slow.async_get_hourly_usage = AsyncMock(side_effect=slow_fetch)
+            api_slow.async_get_hourly_cost = AsyncMock(return_value={})
+            coord_slow = coord_mod.GreenelyStatisticsCoordinator(
+                hass=hass, api=api_slow, facility_id="503", backfill_days=30
+            )
+            with (
+                patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+                patch.object(coord_mod, "get_last_statistics", return_value={}),
+                patch.object(coord_mod, "async_add_external_statistics"),
+            ):
+                await coord_slow.async_refresh()
+                await started.wait()
+                self.assertTrue(coord_slow._backfill_tasks)
+                await coord_slow.async_shutdown()
+                self.assertFalse(coord_slow._backfill_tasks)
+
+        asyncio.run(_run_shutdown_cancel())
 
 
 if __name__ == "__main__":

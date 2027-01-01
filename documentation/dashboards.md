@@ -1,6 +1,6 @@
 # Dashboard Examples
 
-This guide provides ready-to-use Home Assistant dashboard cards and summary template sensors built on `sensor.greenely_energy_prices` (automatically populated once Greenely publishes day-ahead prices, typically around 13:00–14:00).
+This guide provides ready-to-use Home Assistant dashboard cards and summary template sensors built on `sensor.greenely_energy_prices` (automatically populated once Greenely publishes day-ahead prices, typically around 13:00–14:00 CET/CEST, or 14:00–15:00 EET/EEST in Finland).
 
 For appliance-scheduling helpers, automation examples, and the `greenely_energy.get_prices` response action, see [automations.md](automations.md).
 
@@ -66,11 +66,17 @@ content: |
   {%- endfor %}
 ```
 
+> [!NOTE]
+> **Cross-timezone setups:** Attribute-based Jinja templates (`previous_day`, `current_day`, `next_day`) use wall-clock dates and times in the facility's timezone without UTC offsets. If your Home Assistant instance runs in a different timezone than your Greenely facility, use the `greenely_energy.get_prices` action in [automations.md](automations.md), which returns explicit ISO 8601 timestamps with offsets.
+
 ---
 
 ## 2. Template Sensors for Gauges & Cards *(Optional)*
 
 Add this snippet to `configuration.yaml` if you want native entities for **Today's Average Price**, **Tomorrow's Average Price**, and a **Cheap Electricity Hour** binary sensor for native Home Assistant Tile/Gauge cards:
+
+> [!TIP]
+> If you only need a relative cheap/expensive indicator, the built-in `sensor.greenely_energy_price_level` entity (and optional `sensor.greenely_energy_quarter_hourly_price_level`) already provides `very_cheap`, `cheap`, `normal`, `expensive`, and `very_expensive` states out of the box without any manual template sensor.
 
 ```yaml
 template:

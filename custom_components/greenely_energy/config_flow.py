@@ -6,13 +6,11 @@ from collections.abc import Mapping
 import logging
 from typing import Any
 
-import voluptuous as vol
-
 from homeassistant.config_entries import (
     ConfigEntry,
     ConfigFlow,
     ConfigFlowResult,
-    OptionsFlow,
+    OptionsFlowWithReload,
 )
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD
 from homeassistant.core import HomeAssistant, callback
@@ -31,6 +29,8 @@ from homeassistant.helpers.selector import (
     TextSelectorConfig,
     TextSelectorType,
 )
+from homeassistant.loader import async_get_integration
+import voluptuous as vol
 
 from .api import (
     GreenelyApi,
@@ -66,9 +66,25 @@ STEP_USER_DATA_SCHEMA = vol.Schema(
 )
 
 
+OPTIONS_SCHEMA = vol.Schema(
+    {
+        vol.Required(GREENELY_ENERGY_STATISTICS): BooleanSelector(),
+        vol.Required(GREENELY_STATISTICS_BACKFILL_DAYS): NumberSelector(
+            NumberSelectorConfig(
+                min=MIN_STATISTICS_BACKFILL_DAYS,
+                max=MAX_STATISTICS_BACKFILL_DAYS,
+                step=1,
+                mode=NumberSelectorMode.BOX,
+            )
+        ),
+        vol.Required(GREENELY_PRICES): BooleanSelector(),
+    }
+)
+
+
 def format_facility_label(facility: dict[str, Any]) -> str:
     """Build a human-readable dropdown label for a Greenely facility."""
-    facility_id = str(facility["id"])
+    facility_id = str(facility["id"]).strip()
     address_parts = [
         str(part).strip()
         for part in (
@@ -78,10 +94,11 @@ def format_facility_label(facility: dict[str, Any]) -> str:
         )
         if part and str(part).strip()
     ]
-    if address_parts:
-        label = f"{', '.join(address_parts)} ({facility_id})"
-    else:
-        label = facility_id
+    label = (
+        f"{', '.join(address_parts)} ({facility_id})"
+        if address_parts
+        else facility_id
+    )
     if facility.get("is_primary") is True:
         label = f"{label} ★"
     return label
@@ -89,7 +106,7 @@ def format_facility_label(facility: dict[str, Any]) -> str:
 
 def format_entry_title(facility: dict[str, Any]) -> str:
     """Build a concise config entry title for the selected facility."""
-    facility_id = str(facility["id"])
+    facility_id = str(facility["id"]).strip()
     street = str(facility.get("street") or "").strip()
     if street:
         return f"Greenely Energy ({street})"
@@ -104,7 +121,7 @@ def _extract_facility_timezone(facility: dict[str, Any]) -> str | None:
     return None
 
 
-def _resolve_entry_facility_id(entry: ConfigEntry) -> Any:
+def _resolve_entry_facility_id(entry: ConfigEntry[Any]) -> Any:
     """Resolve the configured facility ID across data, options, and unique_id."""
     configured_facility_id = entry.data.get(GREENELY_FACILITY_ID)
     if configured_facility_id is None:
@@ -119,18 +136,23 @@ class GreenelyHub:
 
     def __init__(self, hass: HomeAssistant, email: str, password: str) -> None:
         self.hass = hass
-        self.api = GreenelyApi(
-            email,
-            password,
-            get_async_client(hass),
-            language=getattr(hass.config, "language", None),
-        )
+        self._email = email
+        self._password = password
 
     async def authenticate_and_fetch_facilities(self) -> list[dict[str, Any]]:
         """Authenticate with Greenely and return all facilities on the account."""
+        integration = await async_get_integration(self.hass, DOMAIN)
+        version = str(integration.version) if integration.version else None
+        api = GreenelyApi(
+            self._email,
+            self._password,
+            get_async_client(self.hass),
+            language=getattr(self.hass.config, "language", None),
+            version=version,
+        )
         try:
-            await self.api.async_ensure_auth()
-            facilities = await self.api.async_get_facility_ids()
+            await api.async_ensure_auth()
+            facilities = await api.async_get_facility_ids()
         except GreenelyAuthError as err:
             raise InvalidAuth from err
         except GreenelyConnectionError as err:
@@ -149,7 +171,7 @@ class GreenelyHub:
         return valid_facilities
 
 
-class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
+class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):  # type: ignore[call-arg]
     """Handle config, reauth, and reconfigure flows for Greenely."""
 
     VERSION = 1
@@ -164,7 +186,7 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
     @staticmethod
     @callback
     def async_get_options_flow(
-        config_entry: ConfigEntry,
+        config_entry: ConfigEntry[Any],
     ) -> GreenelyOptionsFlow:
         """Create the options flow."""
         return GreenelyOptionsFlow()
@@ -228,8 +250,13 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
     ) -> ConfigFlowResult:
         """Step 2: Let the user choose which Greenely facility to configure."""
         configured_ids = {
-            str(uid) for uid in self._async_current_ids() if uid is not None
+            str(uid).strip() for uid in self._async_current_ids() if uid is not None
         }
+        if self.hass is not None:
+            for existing_entry in self.hass.config_entries.async_entries(DOMAIN):
+                existing_facility_id = _resolve_entry_facility_id(existing_entry)
+                if existing_facility_id is not None:
+                    configured_ids.add(str(existing_facility_id).strip())
         available_facilities = [
             f
             for f in self._facilities
@@ -304,7 +331,7 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
     async def _async_update_credentials_step(
         self,
         *,
-        entry: ConfigEntry,
+        entry: ConfigEntry[Any],
         step_id: str,
         success_reason: str,
         context: str,
@@ -324,19 +351,30 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
                 email, password, context
             )
             if facilities is not None:
-                facility_ids = {str(f["id"]).strip() for f in facilities}
+                facilities_by_id = {str(f["id"]).strip(): f for f in facilities}
+                matched_facility: dict[str, Any] | None = None
+                if configured_facility_id is not None:
+                    matched_facility = facilities_by_id.get(
+                        str(configured_facility_id).strip()
+                    )
+                    if matched_facility is None:
+                        return self.async_abort(reason="wrong_account")
+
+                data_updates: dict[str, Any] = {
+                    CONF_EMAIL: email,
+                    CONF_PASSWORD: password,
+                }
                 if (
-                    configured_facility_id is not None
-                    and str(configured_facility_id).strip() not in facility_ids
+                    matched_facility is not None
+                    and GREENELY_FACILITY_TIMEZONE not in entry.data
                 ):
-                    return self.async_abort(reason="wrong_account")
+                    matched_tz = _extract_facility_timezone(matched_facility)
+                    if matched_tz is not None:
+                        data_updates[GREENELY_FACILITY_TIMEZONE] = matched_tz
 
                 return self.async_update_reload_and_abort(
                     entry,
-                    data_updates={
-                        CONF_EMAIL: email,
-                        CONF_PASSWORD: password,
-                    },
+                    data_updates=data_updates,
                     reason=success_reason,
                 )
 
@@ -385,14 +423,27 @@ class GreenelyConfigFlow(ConfigFlow, domain=DOMAIN):
         )
 
 
-class GreenelyOptionsFlow(OptionsFlow):
+class GreenelyOptionsFlow(OptionsFlowWithReload):
     """Handle an options flow for Greenely."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
         """Manage the Greenely options."""
+        errors: dict[str, str] = {}
         if user_input is not None:
+            energy_enabled = bool(user_input.get(GREENELY_ENERGY_STATISTICS, False))
+            prices_enabled = bool(user_input.get(GREENELY_PRICES, False))
+            if not energy_enabled and not prices_enabled:
+                errors["base"] = "no_features_enabled"
+                return self.async_show_form(
+                    step_id="init",
+                    data_schema=self.add_suggested_values_to_schema(
+                        OPTIONS_SCHEMA, user_input
+                    ),
+                    errors=errors,
+                )
+
             data = dict(user_input)
             if GREENELY_STATISTICS_BACKFILL_DAYS in data:
                 data[GREENELY_STATISTICS_BACKFILL_DAYS] = int(
@@ -408,41 +459,25 @@ class GreenelyOptionsFlow(OptionsFlow):
                 ]
             return self.async_create_entry(data=data)
 
+        suggested: dict[str, Any] = {
+            GREENELY_ENERGY_STATISTICS: self.config_entry.options.get(
+                GREENELY_ENERGY_STATISTICS, True
+            ),
+            GREENELY_STATISTICS_BACKFILL_DAYS: self.config_entry.options.get(
+                GREENELY_STATISTICS_BACKFILL_DAYS,
+                DEFAULT_STATISTICS_BACKFILL_DAYS,
+            ),
+            GREENELY_PRICES: self.config_entry.options.get(
+                GREENELY_PRICES,
+                self.config_entry.data.get(GREENELY_PRICES, True),
+            ),
+        }
         return self.async_show_form(
-            step_id="init", data_schema=self._get_options_schema()
-        )
-
-    def _get_options_schema(self) -> vol.Schema:
-        return vol.Schema(
-            {
-                vol.Optional(
-                    GREENELY_ENERGY_STATISTICS,
-                    default=self.config_entry.options.get(
-                        GREENELY_ENERGY_STATISTICS, True
-                    ),
-                ): BooleanSelector(),
-                vol.Optional(
-                    GREENELY_STATISTICS_BACKFILL_DAYS,
-                    default=self.config_entry.options.get(
-                        GREENELY_STATISTICS_BACKFILL_DAYS,
-                        DEFAULT_STATISTICS_BACKFILL_DAYS,
-                    ),
-                ): NumberSelector(
-                    NumberSelectorConfig(
-                        min=MIN_STATISTICS_BACKFILL_DAYS,
-                        max=MAX_STATISTICS_BACKFILL_DAYS,
-                        step=1,
-                        mode=NumberSelectorMode.BOX,
-                    )
-                ),
-                vol.Optional(
-                    GREENELY_PRICES,
-                    default=self.config_entry.options.get(
-                        GREENELY_PRICES,
-                        self.config_entry.data.get(GREENELY_PRICES, True),
-                    ),
-                ): BooleanSelector(),
-            }
+            step_id="init",
+            data_schema=self.add_suggested_values_to_schema(
+                OPTIONS_SCHEMA, suggested
+            ),
+            errors=errors,
         )
 
 

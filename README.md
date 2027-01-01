@@ -60,14 +60,14 @@ Go to **Settings → Devices & Services → Add Integration** and search for **G
 1. Enter your Greenely **Email** and **Password**.
 
    <p>
-   <img src="documentation/screenshots/greenely-sign-in.png" alt="Greenely sign-in dialog" width="480" /><br />
+   <img src="./documentation/screenshots/greenely-sign-in.png" alt="Greenely sign-in dialog" width="480" /><br />
    <em>Sign in with your Greenely account credentials.</em>
    </p>
 
 2. Select the **Facility** you want to configure from the list fetched from your Greenely account (the primary facility is pre-selected; repeat setup if you want to add additional facilities).
 
    <p>
-   <img src="documentation/screenshots/greenely-choose-facility.png" alt="Greenely facility selection dialog" width="480" /><br />
+   <img src="./documentation/screenshots/greenely-choose-facility.png" alt="Greenely facility selection dialog" width="480" /><br />
    <em>Choose the facility to configure (your primary facility is pre-selected).</em>
    </p>
 
@@ -86,13 +86,13 @@ Open **Settings → Devices & Services → Greenely Energy → Configure**:
 | Option | Type | Default | Description |
 | :--- | :--- | :---: | :--- |
 | **Energy Dashboard statistics** | boolean | `true` | Imports hourly kWh consumption and cost into Home Assistant Long-Term Statistics and creates `sensor.greenely_energy_yesterday_usage`. |
-| **Statistics backfill days** | number (`1–3650`) | `365` | Days of hourly history to backfill on first setup (subsequent refreshes import new hours and reconcile the past 7 days). |
+| **Statistics backfill days** | number (`1–3650`) | `365` | Days of hourly history to backfill on first setup (the most recent 7 days import immediately; older history backfills in the background; subsequent refreshes reconcile the past 7 days). |
 | **Spot prices** | boolean | `true` | Creates hourly price and price level sensors (enabled) plus opt-in quarter-hourly sensors (disabled by default) and enables the `greenely_energy.get_prices` action. |
 
-Disabling **Energy Dashboard statistics** or **Spot prices** automatically removes the corresponding unused sensor entities from the entity registry when the entry reloads.
+At least one feature (**Energy Dashboard statistics** or **Spot prices**) must remain enabled when saving options—unchecking both displays a validation error. Disabling either feature automatically removes its corresponding unused sensor entities from the entity registry when the entry reloads.
 
 <p>
-<img src="documentation/screenshots/greenely-options.png" alt="Greenely options dialog" width="480" /><br />
+<img src="./documentation/screenshots/greenely-options.png" alt="Greenely options dialog" width="480" /><br />
 <em>Integration options for Energy Dashboard statistics, backfill window, and spot prices.</em>
 </p>
 
@@ -109,15 +109,15 @@ In both flows, sign in with the Greenely account that owns the configured facili
 
 Each configured facility creates a distinct service device named after that facility (for example, **Greenely Energy (Storgatan 1)**) with up to 5 sensors depending on your enabled options:
 
-| Entity *(example ID)* | Default | Unit / Device class | Option | Attributes |
-| :--- | :---: | :--- | :--- | :--- |
-| `sensor.greenely_energy_yesterday_usage` | Enabled | `kWh` (`energy`) | Energy Dashboard statistics | `date` (ISO date of yesterday's total) |
-| `sensor.greenely_energy_prices` | Enabled | `<currency>/kWh` (`measurement`) | Spot prices | `current_day`*, `next_day`*, `previous_day`*, `current_month` |
-| `sensor.greenely_energy_price_level` | Enabled | `enum` (`very_cheap` … `very_expensive`) | Spot prices | `reference_average`, `price_ratio` |
-| `sensor.greenely_energy_quarter_hourly_prices` | Disabled | `<currency>/kWh` (`measurement`) | Spot prices | `current_day`*, `next_day`*, `previous_day`*, `current_month` |
-| `sensor.greenely_energy_quarter_hourly_price_level` | Disabled | `enum` (`very_cheap` … `very_expensive`) | Spot prices | `reference_average`, `price_ratio` |
+| Entity *(example ID)* | Default | Unit | Device class | State class | Option | Attributes |
+| :--- | :---: | :--- | :--- | :--- | :--- | :--- |
+| `sensor.greenely_energy_yesterday_usage` | Enabled | `kWh` | `energy` | — | Energy Dashboard statistics | `date` (ISO date of yesterday's total) |
+| `sensor.greenely_energy_prices` | Enabled | `<currency>/kWh` | — | `measurement` | Spot prices | `current_day`*, `next_day`*, `previous_day`*, `current_month` |
+| `sensor.greenely_energy_price_level` | Enabled | — | `enum` (`very_cheap` … `very_expensive`) | — | Spot prices | `reference_average`*, `price_ratio`* |
+| `sensor.greenely_energy_quarter_hourly_prices` | Disabled | `<currency>/kWh` | — | `measurement` | Spot prices | `current_day`*, `next_day`*, `previous_day`*, `current_month` |
+| `sensor.greenely_energy_quarter_hourly_price_level` | Disabled | — | `enum` (`very_cheap` … `very_expensive`) | — | Spot prices | `reference_average`*, `price_ratio`* |
 
-\* `current_day`, `next_day`, and `previous_day` contain schedule lists (`date`, `time`, `price`, `level`) and are excluded from recorder history (`_unrecorded_attributes`) to avoid database bloat.
+\* Excluded from Home Assistant's Recorder DB (`_unrecorded_attributes`) to avoid unnecessary database bloat and churn: `current_day`, `next_day`, and `previous_day` contain daily schedule lists (`date`, `time`, `price`, `level`), while `reference_average` and `price_ratio` are derived metrics on the price level sensors.
 
 > [!NOTE]
 > New installations derive entity IDs from the facility device name (for example, `sensor.greenely_energy_storgatan_1_prices`). Check your exact entity IDs under **Settings → Devices & Services → Greenely Energy**.
@@ -154,7 +154,7 @@ To connect them to Home Assistant's Energy Dashboard:
 5. Repeat steps 2–4 for each additional configured facility if you monitor multiple Greenely facilities.
 
 <p>
-<img src="documentation/screenshots/greenely-energy-dashboard.png" alt="Home Assistant Energy Dashboard populated by Greenely Energy with multi-facility electricity consumption and cost" width="760" /><br />
+<img src="./documentation/screenshots/greenely-energy-dashboard.png" alt="Home Assistant Energy Dashboard populated by Greenely Energy with multi-facility electricity consumption and cost" width="760" /><br />
 <em>Home Assistant Energy Dashboard showing hourly electricity consumption, grid distribution, and total cost in SEK across two Greenely facilities.</em>
 </p>
 
@@ -169,6 +169,36 @@ You can also visualize daily, weekly, or monthly bars on any regular dashboard u
 | `config_entry` | No* | Auto | Greenely Energy config entry ID to query (*required when multiple facilities have **Spot prices** enabled*). |
 | `resolution` | No | `hourly` | `hourly` (60 min) or `quarter_hourly` (15 min). |
 | `day` | No | `all` | `previous_day`, `current_day`, `next_day`, or `all`. |
+
+Example call:
+
+```yaml
+action: greenely_energy.get_prices
+data:
+  resolution: quarter_hourly
+  day: current_day
+response_variable: price_schedule
+```
+
+Response payload structure:
+
+```json
+{
+  "currency": "SEK",
+  "unit": "SEK/kWh",
+  "resolution": "quarter_hourly",
+  "prices": [
+    {
+      "start": "2026-12-06T00:00:00+01:00",
+      "end": "2026-12-06T00:15:00+01:00",
+      "price": 3.0152,
+      "level": "normal"
+    }
+  ]
+}
+```
+
+See [documentation/automations.md](documentation/automations.md) for a full automation example using `greenely_energy.get_prices`.
 
 ## Examples
 
@@ -201,13 +231,13 @@ This integration uses **cloud polling** (`iot_class: cloud_polling`) against Gre
 - **Hourly statistics & yesterday's usage**:
   - Polls clock-aligned at **`:15` past each UTC hour** plus a deterministic per-facility jitter (`0–119 s`) to avoid thundering-herd spikes.
   - If consumption or cost is exactly one completed hour behind (the most recently ended hour is still finalizing), schedules a single fallback retry at **`:35` past the hour** (+ jitter).
-  - Backfills `Statistics backfill days` in 90-day chunks on first setup; subsequent syncs reconcile a **7-day rolling lookback** to backfill delayed grid-operator readings and update revised hours, skipping API calls entirely when already caught up with no gaps.
+  - On first setup, imports the **most recent 7 days** synchronously so setup finishes quickly and `Yesterday usage` is immediately available, then automatically backfills any older history (`>7` days, up to `statistics_backfill_days`) in the background in 90-day chunks while keeping cumulative sums continuous. Subsequent syncs reconcile a **7-day rolling lookback** to backfill delayed grid-operator readings and update revised hours, skipping API calls entirely when already caught up with no gaps.
 - **Spot prices & price levels**:
   - Advances sensor states **locally** (zero API calls) at **`:00:01`, `:15:01`, `:30:01`, and `:45:01`**, including automatic midnight schedule rotation in the **facility's timezone** (falling back to Home Assistant's timezone if unavailable).
   - Fetches today's schedule once per day, then checks every **15 minutes** starting at **13:00 `Europe/Stockholm` (CET/CEST)** (Nord Pool's day-ahead publication window) until tomorrow's complete schedule (`23`/`24`/`25` DST-exact hours) is published.
   - Refreshes **`current_month` cost hourly** and resets cleanly across month rollovers.
-  - If Greenely's API is temporarily unreachable while today's schedule is already cached, price sensors stay available using cached data and retry every 15 minutes (logging a single warning on outage and a single info message on recovery).
-- **Authentication**: Caches the Greenely JWT, proactively refreshes 60 seconds before expiry, and retries once automatically on HTTP `401`/`403`.
+  - If Greenely's API is temporarily unreachable while today's schedule is already cached, price sensors stay available using cached data (logging a single warning on outage and a single info message on recovery). Retries run every **15 minutes** when today's schedule is incomplete or during the `13:00 CET/CEST` day-ahead window, and **hourly** otherwise when today's complete schedule is already cached.
+- **Authentication & retries**: Caches the Greenely JWT, proactively refreshes 60 seconds before expiry, retries once automatically on HTTP `401`, and applies bounded retries with backoff on transient HTTP `429`/`5xx` or network errors.
 
 ## Known limitations
 
@@ -228,6 +258,8 @@ This integration uses **cloud polling** (`iot_class: cloud_polling`) against Gre
 - **`next_day` prices are empty**: Nord Pool typically publishes tomorrow's spot prices around **13:00–14:00 CET/CEST** (14:00–15:00 EET/EEST in Finland). The integration checks every 15 minutes starting at `13:00 Europe/Stockholm` until complete.
 - **Quarter-hourly sensors are missing or `Unknown`**: Enable them manually on the **Greenely Energy** device page (they are disabled by default). If they remain `Unknown`, Greenely did not return 15-minute `quarters_prices` for your facility.
 - **`greenely_energy.get_prices` raises an error**:
+  - `config_entry_not_found`: The specified `config_entry` ID does not match a loaded Greenely Energy config entry—verify the entry ID or reload the integration.
+  - `no_loaded_entries`: No Greenely Energy config entry is currently loaded—ensure the integration is configured and loaded without setup errors.
   - `prices_disabled`: Enable **Spot prices** under **Configure**.
   - `config_entry_ambiguous`: Pass `config_entry` explicitly when multiple configured facilities have **Spot prices** enabled.
   - `prices_unavailable`: Wait for the initial prices refresh to complete (or check connectivity logs).

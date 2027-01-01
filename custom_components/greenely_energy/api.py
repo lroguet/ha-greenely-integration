@@ -8,11 +8,11 @@ from datetime import date, datetime, timedelta
 import json
 import logging
 import math
-from pathlib import Path
 import time
 from typing import Any
 from urllib.parse import quote
 
+from homeassistant.util import dt as dt_util
 import httpx
 
 _LOGGER = logging.getLogger(__name__)
@@ -39,21 +39,6 @@ def _resolve_accept_language(language: str | None) -> str:
     return SUPPORTED_ACCEPT_LANGUAGES.get(primary, DEFAULT_ACCEPT_LANGUAGE)
 
 
-def _load_manifest_version(manifest_path: Path | None = None) -> str | None:
-    """Read the integration version from manifest.json, returning None on failure."""
-    path = manifest_path or Path(__file__).with_name("manifest.json")
-    try:
-        payload = json.loads(path.read_text(encoding="utf-8"))
-    except (OSError, ValueError):
-        return None
-    if not isinstance(payload, dict):
-        return None
-    version = payload.get("version")
-    if isinstance(version, str) and version.strip():
-        return version.strip()
-    return None
-
-
 def _build_user_agent(version: str | None = None) -> str:
     """Build the Greenely API User-Agent string."""
     cleaned = version.strip() if isinstance(version, str) else ""
@@ -64,7 +49,7 @@ def _build_user_agent(version: str | None = None) -> str:
 
 BASE_HEADERS: dict[str, str] = {
     "Accept-Language": DEFAULT_ACCEPT_LANGUAGE,
-    "User-Agent": _build_user_agent(_load_manifest_version()),
+    "User-Agent": _build_user_agent(),
 }
 
 DEFAULT_TIMEOUT = 30.0
@@ -75,7 +60,24 @@ AUTH_ERROR_STATUS_CODES = frozenset({401, 422})
 # missing, invalid, or expired JWTs return 401 (not 403).
 RETRY_AUTH_STATUS_CODES = frozenset({401})
 COST_FALLBACK_STATUS_CODES = frozenset({400, 422})
+RETRYABLE_STATUS_CODES = frozenset({429, 500, 502, 503, 504})
+MAX_GET_RETRIES = 2
+RETRY_BASE_DELAY_SECONDS = 0.5
+RETRY_MAX_DELAY_SECONDS = 5.0
 JWT_EXPIRY_MARGIN_SECONDS = 60.0
+
+
+def _parse_retry_after(header_value: str | None) -> float | None:
+    """Parse a numeric Retry-After header clamped to [0.0, RETRY_MAX_DELAY_SECONDS]."""
+    if not isinstance(header_value, str):
+        return None
+    try:
+        seconds = float(header_value.strip())
+    except ValueError:
+        return None
+    if not math.isfinite(seconds) or seconds < 0:
+        return None
+    return min(seconds, RETRY_MAX_DELAY_SECONDS)
 
 
 def _is_valid_facility_id(value: Any) -> bool:
@@ -161,12 +163,13 @@ class GreenelyApi:
         client: httpx.AsyncClient,
         *,
         language: str | None = None,
+        version: str | None = None,
     ) -> None:
         self._client = client
         self._jwt = ""
         self._headers = {
-            **BASE_HEADERS,
             "Accept-Language": _resolve_accept_language(language),
+            "User-Agent": _build_user_agent(version),
         }
         self._email = email
         self._password = password
@@ -190,26 +193,75 @@ class GreenelyApi:
         *,
         params: dict[str, str] | None = None,
         auth_header: str,
-    ) -> httpx.Response | None:
-        """Perform a single async HTTP GET request with error handling."""
+    ) -> httpx.Response:
+        """Perform an async HTTP GET request with bounded retries on transient errors."""
         headers = {**self._headers, "Authorization": auth_header}
-        try:
-            return await self._client.get(
-                url,
-                params=params,
-                headers=headers,
-                timeout=DEFAULT_TIMEOUT,
+        attempt = 0
+        while True:
+            backoff = min(
+                RETRY_BASE_DELAY_SECONDS * (2**attempt),
+                RETRY_MAX_DELAY_SECONDS,
             )
-        except httpx.HTTPError as err:
-            _LOGGER.debug("HTTP error fetching %s: %s", url, err)
-            return None
+            try:
+                response = await self._client.get(
+                    url,
+                    params=params,
+                    headers=headers,
+                    timeout=DEFAULT_TIMEOUT,
+                )
+            except httpx.HTTPError as err:
+                if attempt < MAX_GET_RETRIES:
+                    _LOGGER.debug(
+                        "HTTP error fetching %s (attempt %s/%s); retrying in %.2fs: %s",
+                        url,
+                        attempt + 1,
+                        MAX_GET_RETRIES + 1,
+                        backoff,
+                        err,
+                    )
+                    await asyncio.sleep(backoff)
+                    attempt += 1
+                    continue
+                _LOGGER.debug("HTTP error fetching %s: %s", url, err)
+                raise GreenelyConnectionError(
+                    f"HTTP error fetching {url}: {err}"
+                ) from err
+
+            if response.status_code in RETRYABLE_STATUS_CODES:
+                if attempt < MAX_GET_RETRIES:
+                    retry_after = _parse_retry_after(
+                        getattr(response, "headers", {}).get("Retry-After")
+                    )
+                    delay = backoff if retry_after is None else retry_after
+                    _LOGGER.debug(
+                        "Greenely API returned HTTP %s for %s (attempt %s/%s); retrying in %.2fs",
+                        response.status_code,
+                        url,
+                        attempt + 1,
+                        MAX_GET_RETRIES + 1,
+                        delay,
+                    )
+                    await asyncio.sleep(delay)
+                    attempt += 1
+                    continue
+                _LOGGER.debug(
+                    "Greenely API returned HTTP %s for %s: %.300s",
+                    response.status_code,
+                    url,
+                    response.text,
+                )
+                raise GreenelyConnectionError(
+                    f"Greenely API returned HTTP {response.status_code} for {url}"
+                )
+
+            return response
 
     async def _async_get(
         self,
         url: str,
         *,
         params: dict[str, str] | None = None,
-    ) -> httpx.Response | None:
+    ) -> httpx.Response:
         """Perform an authenticated GET request, retrying once on 401."""
         async with self._auth_lock:
             current_jwt = self._jwt
@@ -220,19 +272,23 @@ class GreenelyApi:
 
         used_jwt = current_jwt
         response = await self._async_raw_get(url, params=params, auth_header=used_jwt)
-        if response is not None and response.status_code in RETRY_AUTH_STATUS_CODES:
+        if response.status_code in RETRY_AUTH_STATUS_CODES:
             _LOGGER.debug(
                 "Greenely API returned HTTP %s for %s; refreshing JWT and retrying",
                 response.status_code,
                 url,
             )
             async with self._auth_lock:
-                if self._jwt == used_jwt:
+                if not self._jwt or self._jwt == used_jwt:
                     await self._async_login_unlocked()
                 refreshed_jwt = self._jwt
             response = await self._async_raw_get(
                 url, params=params, auth_header=refreshed_jwt
             )
+            if response.status_code in RETRY_AUTH_STATUS_CODES:
+                raise GreenelyAuthError(
+                    f"Greenely rejected refreshed JWT for {url} (HTTP {response.status_code})"
+                )
         return response
 
     async def _async_get_json_object(
@@ -244,33 +300,56 @@ class GreenelyApi:
     ) -> dict[str, Any] | None:
         """GET a URL and decode its top-level JSON object, or return None on failure."""
         response = await self._async_get(url, params=params)
-        if response is not None and response.status_code == httpx.codes.ok:
+        if response.status_code == httpx.codes.ok:
             return _parse_json_object(response, context)
-        if response is not None:
-            _LOGGER.debug(
-                "Failed to fetch Greenely %s (HTTP %s): %.300s",
-                context,
-                response.status_code,
-                response.text,
-            )
+        _LOGGER.debug(
+            "Failed to fetch Greenely %s (HTTP %s): %.300s",
+            context,
+            response.status_code,
+            response.text,
+        )
+        return None
+
+    async def _async_get_cost_payload(
+        self,
+        url: str,
+        *,
+        base_params: dict[str, str],
+        context: str,
+    ) -> dict[str, Any] | None:
+        """Fetch a consumption cost payload, retrying without operation=sum on 400/422."""
+        response = await self._async_get(
+            url, params={**base_params, "operation": "sum"}
+        )
+        if response.status_code in COST_FALLBACK_STATUS_CODES:
+            response = await self._async_get(url, params=base_params)
+
+        if response.status_code == httpx.codes.ok:
+            return _parse_json_object(response, context)
+
+        _LOGGER.debug(
+            "Failed to fetch Greenely %s (HTTP %s): %.300s",
+            context,
+            response.status_code,
+            response.text,
+        )
         return None
 
     async def async_get_monthly_cost(
         self, reference_date: date | None = None
     ) -> dict[str, Any] | None:
         """Fetch current month's daily cost summary for the price sensor."""
-        today = reference_date or date.today()
+        today = reference_date or dt_util.now().date()
         next_month = (today.replace(day=1) + timedelta(days=32)).replace(day=1)
-        payload = await self._async_get_json_object(
+        payload = await self._async_get_cost_payload(
             self._facility_url("consumption"),
-            context="monthly cost",
-            params={
+            base_params={
                 "from": f"{today.strftime('%Y-%m')}-01",
                 "to": f"{next_month.strftime('%Y-%m')}-01",
                 "resolution": "daily",
                 "unit": "currency",
-                "operation": "sum",
             },
+            context="monthly cost",
         )
         if payload is None or "data" not in payload:
             return None
@@ -285,7 +364,7 @@ class GreenelyApi:
         self, reference_date: date | None = None
     ) -> dict[str, Any] | None:
         """Fetch hourly electricity spot prices for yesterday, today, and tomorrow."""
-        today = reference_date or date.today()
+        today = reference_date or dt_util.now().date()
         yesterday = today - timedelta(days=1)
         end_date = today + timedelta(days=2)
         return await self._async_get_json_object(
@@ -320,34 +399,20 @@ class GreenelyApi:
         self, start_date: date | datetime, end_date: date | datetime
     ) -> dict[str, Any] | list[dict[str, Any]] | None:
         """Fetch hourly electricity consumption cost (in 1/100,000 of local currency)."""
-        url = self._facility_url("consumption")
-        base_params = {
-            "from": start_date.strftime("%Y-%m-%d"),
-            "to": end_date.strftime("%Y-%m-%d"),
-            "resolution": "hourly",
-            "unit": "currency",
-        }
-        response = await self._async_get(
-            url, params={**base_params, "operation": "sum"}
+        payload = await self._async_get_cost_payload(
+            self._facility_url("consumption"),
+            base_params={
+                "from": start_date.strftime("%Y-%m-%d"),
+                "to": end_date.strftime("%Y-%m-%d"),
+                "resolution": "hourly",
+                "unit": "currency",
+            },
+            context="hourly cost",
         )
-        if response is not None and response.status_code in COST_FALLBACK_STATUS_CODES:
-            response = await self._async_get(url, params=base_params)
-
-        if response is not None and response.status_code == httpx.codes.ok:
-            payload = _parse_json_object(response, "hourly cost")
-            if payload is not None and "data" in payload:
-                data = payload["data"]
-                if isinstance(data, (dict, list)):
-                    return data
+        if payload is None or "data" not in payload:
             return None
-
-        if response is not None:
-            _LOGGER.debug(
-                "Failed to fetch Greenely hourly cost (HTTP %s): %.300s",
-                response.status_code,
-                response.text,
-            )
-        return None
+        data = payload["data"]
+        return data if isinstance(data, (dict, list)) else None
 
     async def async_get_facility_ids(self) -> list[dict[str, Any]] | None:
         """Fetch all facilities linked to this account, or None on HTTP failure."""

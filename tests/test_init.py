@@ -68,19 +68,18 @@ class TestInit(unittest.TestCase):
 
         class FakeEntry:
             entry_id = "entry_1"
-            data = {"email": "a@b.se", "password": "pw", "facility_id": 1234}
-            options = {
-                "energy_statistics": True,
-                "statistics_backfill_days": 30,
-                "prices": True,
-            }
             runtime_data = None
+
+            def __init__(self) -> None:
+                self.data = {"email": "a@b.se", "password": "pw", "facility_id": 1234}
+                self.options = {
+                    "energy_statistics": True,
+                    "statistics_backfill_days": 30,
+                    "prices": True,
+                }
 
             def async_on_unload(self, cb):
                 unload_callbacks.append(cb)
-
-            def add_update_listener(self, cb):
-                return lambda: None
 
         entry = FakeEntry()
         fake_api = _make_fake_api()
@@ -95,6 +94,8 @@ class TestInit(unittest.TestCase):
             self.assertTrue(ok)
             self.assertIs(api_cls.call_args.args[2], hass._httpx_client)
             self.assertEqual(api_cls.call_args.kwargs["language"], "en")
+            self.assertEqual(api_cls.call_args.kwargs["version"], "1.3.5")
+            self.assertFalse(hasattr(init_mod, "async_update_options"))
             coord = entry.runtime_data.statistics_coordinator
             prices_coord = entry.runtime_data.prices_coordinator
             self.assertIsInstance(coord, coord_mod.GreenelyStatisticsCoordinator)
@@ -159,7 +160,7 @@ class TestInit(unittest.TestCase):
             conn_ctx.exception.translation_placeholders, {"error": "offline"}
         )
 
-    def test_setup_entry_fetches_facility_id_and_handles_errors(self) -> None:
+    def test_setup_entry_fetches_persists_facility_id_and_deduplicates_lookup(self) -> None:
         hass = HomeAssistant()
         hass.config_entries = MagicMock()
 
@@ -168,30 +169,44 @@ class TestInit(unittest.TestCase):
 
         hass.config_entries.async_forward_entry_setups = _forward
 
-        class FakeEntry:
-            entry_id = "entry_lookup"
-            data = {"email": "a@b.se", "password": "pw"}
-            options = {"energy_statistics": False, "prices": False}
-            runtime_data = None
-
-            def __init__(self) -> None:
-                self.unload_callbacks: list = []
-
-            def async_on_unload(self, cb):
-                self.unload_callbacks.append(cb)
-
-            def add_update_listener(self, cb):
-                return lambda: None
+        def _make_legacy_entry(unique_id=None):
+            entry = types.SimpleNamespace(
+                entry_id="entry_lookup",
+                unique_id=unique_id,
+                data={"email": "a@b.se", "password": "pw"},
+                options={"energy_statistics": False, "prices": False},
+                runtime_data=None,
+                unload_callbacks=[],
+            )
+            entry.async_on_unload = entry.unload_callbacks.append
+            return entry
 
         for effect, return_val, expected_exc, expected_key in (
-            (api_mod.GreenelyAuthError("expired"), None, ConfigEntryAuthFailed, "auth_failed"),
-            (api_mod.GreenelyConnectionError("timeout"), None, ConfigEntryNotReady, "cannot_connect"),
+            (
+                api_mod.GreenelyAuthError("expired"),
+                None,
+                ConfigEntryAuthFailed,
+                "auth_failed",
+            ),
+            (
+                api_mod.GreenelyConnectionError("timeout"),
+                None,
+                ConfigEntryNotReady,
+                "cannot_connect",
+            ),
             (None, None, ConfigEntryNotReady, "facility_lookup_failed"),
+            (None, [], ConfigEntryNotReady, "facility_lookup_failed"),
+            (
+                None,
+                ["bad", {"id": None}, {"id": True}, {"id": "   "}],
+                ConfigEntryNotReady,
+                "facility_lookup_failed",
+            ),
         ):
             fake_api = _make_fake_api()
-            fake_api.async_get_facility_id.side_effect = effect
-            fake_api.async_get_facility_id.return_value = return_val
-            entry = FakeEntry()
+            fake_api.async_get_facility_ids.side_effect = effect
+            fake_api.async_get_facility_ids.return_value = return_val
+            entry = _make_legacy_entry()
             with (
                 patch.object(init_mod, "GreenelyApi", return_value=fake_api),
                 self.assertRaises(expected_exc) as ctx,
@@ -199,16 +214,85 @@ class TestInit(unittest.TestCase):
                 asyncio.run(init_mod.async_setup_entry(hass, entry))
             self.assertEqual(ctx.exception.translation_key, expected_key)
 
+        # Numeric primary facility: persists int facility_id & unique_id AND resolves timezone
+        # with ONLY ONE call to async_get_facility_ids()!
+        hass_ok = HomeAssistant()
+        hass_ok._integration_version = None
+        hass_ok.config_entries = MagicMock()
+        hass_ok.config_entries.async_forward_entry_setups = _forward
+
+        def _apply_update(target_entry, *, data=None, unique_id=None):
+            if data is not None:
+                target_entry.data = dict(data)
+            if unique_id is not None:
+                target_entry.unique_id = unique_id
+
+        hass_ok.config_entries.async_update_entry.side_effect = _apply_update
+
         ok_api = _make_fake_api()
-        ok_api.async_get_facility_id.return_value = "4321"
-        ok_entry = FakeEntry()
-        with patch.object(init_mod, "GreenelyApi", return_value=ok_api):
-            ok = asyncio.run(init_mod.async_setup_entry(hass, ok_entry))
+        ok_api.async_get_facility_ids.return_value = [
+            {"id": "9999", "is_primary": False, "timezone": "Europe/Stockholm"},
+            {"id": "4321", "is_primary": True, "timezone": "Europe/Helsinki"},
+        ]
+        ok_entry = _make_legacy_entry(unique_id=None)
+        with patch.object(init_mod, "GreenelyApi", return_value=ok_api) as api_cls:
+            ok = asyncio.run(init_mod.async_setup_entry(hass_ok, ok_entry))
         self.assertTrue(ok)
+        self.assertIsNone(api_cls.call_args.kwargs["version"])
         self.assertEqual(ok_entry.runtime_data.facility_id, "4321")
-        self.assertIsNone(ok_entry.runtime_data.statistics_coordinator)
-        self.assertIsNone(ok_entry.runtime_data.prices_coordinator)
+        self.assertEqual(ok_entry.runtime_data.facility_timezone, "Europe/Helsinki")
+        self.assertEqual(ok_entry.data["facility_id"], 4321)
+        self.assertEqual(ok_entry.data["facility_timezone"], "Europe/Helsinki")
+        self.assertEqual(ok_entry.unique_id, "4321")
+        ok_api.async_get_facility_ids.assert_awaited_once_with()
         ok_api.set_facility_id.assert_called_once_with("4321")
+
+        # Non-numeric fallback (no is_primary) with existing unique_id preserves unique_id and stores str
+        hass_str = HomeAssistant()
+        hass_str.config_entries = MagicMock()
+        hass_str.config_entries.async_forward_entry_setups = _forward
+        hass_str.config_entries.async_update_entry.side_effect = _apply_update
+
+        str_api = _make_fake_api()
+        str_api.async_get_facility_ids.return_value = [
+            {"id": "fac-abc", "is_primary": False}
+        ]
+        str_entry = _make_legacy_entry(unique_id="existing-uid")
+        with patch.object(init_mod, "GreenelyApi", return_value=str_api):
+            ok = asyncio.run(init_mod.async_setup_entry(hass_str, str_entry))
+        self.assertTrue(ok)
+        self.assertEqual(str_entry.runtime_data.facility_id, "fac-abc")
+        self.assertEqual(str_entry.data["facility_id"], "fac-abc")
+        self.assertEqual(str_entry.unique_id, "existing-uid")
+        str_api.async_get_facility_ids.assert_awaited_once_with()
+
+        # Legacy entry.options["facility_id"] is resolved without calling async_get_facility_ids for lookup
+        hass_opt = HomeAssistant()
+        hass_opt.config_entries = MagicMock()
+        hass_opt.config_entries.async_forward_entry_setups = _forward
+        opt_entry = types.SimpleNamespace(
+            entry_id="entry_opt_fac",
+            unique_id="888",
+            data={
+                "email": "a@b.se",
+                "password": "pw",
+                "facility_timezone": "Europe/Stockholm",
+            },
+            options={
+                "facility_id": "888",
+                "energy_statistics": False,
+                "prices": False,
+            },
+            runtime_data=None,
+            async_on_unload=lambda cb: None,
+        )
+        opt_api = _make_fake_api()
+        with patch.object(init_mod, "GreenelyApi", return_value=opt_api):
+            ok = asyncio.run(init_mod.async_setup_entry(hass_opt, opt_entry))
+        self.assertTrue(ok)
+        self.assertEqual(opt_entry.runtime_data.facility_id, "888")
+        opt_api.async_get_facility_ids.assert_not_awaited()
+        opt_api.set_facility_id.assert_called_with("888")
 
     def test_setup_entry_cleans_up_disabled_entities_from_registry(self) -> None:
         hass = HomeAssistant()
@@ -256,15 +340,14 @@ class TestInit(unittest.TestCase):
 
         class FakeEntry:
             entry_id = "entry_clean"
-            data = {"email": "a@b.se", "password": "pw", "facility_id": 123}
-            options = {"energy_statistics": False, "prices": False}
             runtime_data = None
+
+            def __init__(self) -> None:
+                self.data = {"email": "a@b.se", "password": "pw", "facility_id": 123}
+                self.options = {"energy_statistics": False, "prices": False}
 
             def async_on_unload(self, cb):
                 return None
-
-            def add_update_listener(self, cb):
-                return lambda: None
 
         with patch.object(init_mod, "GreenelyApi", return_value=_make_fake_api()):
             ok = asyncio.run(init_mod.async_setup_entry(hass, FakeEntry()))
@@ -289,18 +372,15 @@ class TestInit(unittest.TestCase):
 
         class FakeEntry:
             entry_id = "entry_partial_fail"
-            data = {"email": "a@b.se", "password": "pw", "facility_id": 1234}
-            options = {"energy_statistics": True, "prices": True}
             runtime_data = None
 
             def __init__(self) -> None:
+                self.data = {"email": "a@b.se", "password": "pw", "facility_id": 1234}
+                self.options = {"energy_statistics": True, "prices": True}
                 self.unload_callbacks: list = []
 
             def async_on_unload(self, cb):
                 self.unload_callbacks.append(cb)
-
-            def add_update_listener(self, cb):
-                return lambda: None
 
         entry = FakeEntry()
         fake_api = _make_fake_api()
@@ -343,14 +423,14 @@ class TestInit(unittest.TestCase):
         ):
             asyncio.run(init_mod.async_setup_entry(hass, stats_fail_entry))
 
-    def test_update_options_and_unload_edge_cases(self) -> None:
+    def test_unload_edge_cases_and_multi_entry_lifecycle(self) -> None:
         hass = HomeAssistant()
         hass.config_entries = MagicMock()
-        hass.config_entries.async_reload = AsyncMock()
 
+        # Unload when runtime_data is None succeeds cleanly
         entry = types.SimpleNamespace(entry_id="entry_reload", runtime_data=None)
-        asyncio.run(init_mod.async_update_options(hass, entry))
-        hass.config_entries.async_reload.assert_awaited_once_with("entry_reload")
+        hass.config_entries.async_unload_platforms = AsyncMock(return_value=True)
+        self.assertTrue(asyncio.run(init_mod.async_unload_entry(hass, entry)))
 
         stats_coord = MagicMock(async_shutdown=AsyncMock())
         prices_coord = MagicMock(async_shutdown=AsyncMock())
@@ -383,6 +463,83 @@ class TestInit(unittest.TestCase):
         )
         self.assertTrue(asyncio.run(init_mod.async_unload_entry(hass, entry)))
 
+        # Multi-entry concurrent setup, isolated unload of entry A, and reload of entry B
+        async def _run_multi_entry() -> None:
+            multi_hass = HomeAssistant()
+            multi_hass.config_entries = MagicMock()
+            multi_hass.config_entries.async_forward_entry_setups = AsyncMock()
+            multi_hass.config_entries.async_unload_platforms = AsyncMock(
+                return_value=True
+            )
+
+            def _make_entry(entry_id: str, facility_id: int):
+                unloads: list = []
+                return types.SimpleNamespace(
+                    entry_id=entry_id,
+                    unique_id=str(facility_id),
+                    data={
+                        "email": "a@b.se",
+                        "password": "pw",
+                        "facility_id": facility_id,
+                        "facility_timezone": "Europe/Stockholm",
+                    },
+                    options={
+                        "energy_statistics": True,
+                        "statistics_backfill_days": 7,
+                        "prices": True,
+                    },
+                    runtime_data=None,
+                    unload_callbacks=unloads,
+                    async_on_unload=unloads.append,
+                )
+
+            entry_a = _make_entry("entry_a", 101)
+            entry_b = _make_entry("entry_b", 202)
+
+            with (
+                patch.object(
+                    init_mod, "GreenelyApi", side_effect=lambda *a, **k: _make_fake_api()
+                ),
+                patch.object(coord_mod, "get_last_statistics", return_value={}),
+                patch.object(coord_mod, "statistics_during_period", return_value={}),
+                patch.object(coord_mod, "async_add_external_statistics"),
+            ):
+                ok_a, ok_b = await asyncio.gather(
+                    init_mod.async_setup_entry(multi_hass, entry_a),
+                    init_mod.async_setup_entry(multi_hass, entry_b),
+                )
+                self.assertTrue(ok_a)
+                self.assertTrue(ok_b)
+                self.assertEqual(entry_a.runtime_data.facility_id, "101")
+                self.assertEqual(entry_b.runtime_data.facility_id, "202")
+                self.assertEqual(len(multi_hass._time_change_listeners), 2)
+
+                # Unload A: B's listeners and coordinators remain active
+                self.assertTrue(await init_mod.async_unload_entry(multi_hass, entry_a))
+                for cb in entry_a.unload_callbacks:
+                    cb()
+                self.assertEqual(len(multi_hass._time_change_listeners), 1)
+                self.assertEqual(len(entry_b.runtime_data.prices_coordinator._listeners), 1)
+                self.assertEqual(
+                    len(entry_b.runtime_data.statistics_coordinator._listeners), 1
+                )
+
+                # Reload B: unload then setup again cleanly
+                self.assertTrue(await init_mod.async_unload_entry(multi_hass, entry_b))
+                for cb in entry_b.unload_callbacks:
+                    cb()
+                entry_b.unload_callbacks.clear()
+                self.assertEqual(len(multi_hass._time_change_listeners), 0)
+
+                self.assertTrue(await init_mod.async_setup_entry(multi_hass, entry_b))
+                self.assertEqual(len(multi_hass._time_change_listeners), 1)
+                self.assertTrue(await init_mod.async_unload_entry(multi_hass, entry_b))
+                for cb in entry_b.unload_callbacks:
+                    cb()
+                self.assertEqual(len(multi_hass._time_change_listeners), 0)
+
+        asyncio.run(_run_multi_entry())
+
     def test_setup_entry_shuts_down_coordinators_on_platform_setup_failure_and_supports_zero_id(
         self,
     ) -> None:
@@ -394,18 +551,15 @@ class TestInit(unittest.TestCase):
 
         class FakeEntry:
             entry_id = "entry_platform_fail"
-            data = {"email": "a@b.se", "password": "pw", "facility_id": 0}
-            options = {"energy_statistics": True, "prices": True}
             runtime_data = None
 
             def __init__(self) -> None:
+                self.data = {"email": "a@b.se", "password": "pw", "facility_id": 0}
+                self.options = {"energy_statistics": True, "prices": True}
                 self.unload_callbacks: list = []
 
             def async_on_unload(self, cb):
                 self.unload_callbacks.append(cb)
-
-            def add_update_listener(self, cb):
-                return lambda: None
 
         entry = FakeEntry()
         fake_api = _make_fake_api()

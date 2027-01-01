@@ -5,6 +5,7 @@ from __future__ import annotations
 from dataclasses import dataclass
 from datetime import tzinfo
 import logging
+from typing import Any
 
 from homeassistant.config_entries import ConfigEntry
 from homeassistant.const import CONF_EMAIL, CONF_PASSWORD, Platform
@@ -13,9 +14,15 @@ from homeassistant.exceptions import ConfigEntryAuthFailed, ConfigEntryNotReady
 from homeassistant.helpers import config_validation as cv, entity_registry as er
 from homeassistant.helpers.httpx_client import get_async_client
 from homeassistant.helpers.typing import ConfigType
+from homeassistant.loader import async_get_integration
 from homeassistant.util import dt as dt_util
 
-from .api import GreenelyApi, GreenelyAuthError, GreenelyConnectionError
+from .api import (
+    GreenelyApi,
+    GreenelyAuthError,
+    GreenelyConnectionError,
+    _is_valid_facility_id,
+)
 from .const import (
     DEFAULT_STATISTICS_BACKFILL_DAYS,
     DOMAIN,
@@ -24,6 +31,8 @@ from .const import (
     GREENELY_FACILITY_TIMEZONE,
     GREENELY_PRICES,
     GREENELY_STATISTICS_BACKFILL_DAYS,
+    PRICES_SENSOR_KEYS,
+    STATISTICS_SENSOR_KEYS,
 )
 from .coordinator import GreenelyPricesCoordinator, GreenelyStatisticsCoordinator
 from .services import async_setup_services
@@ -31,14 +40,6 @@ from .services import async_setup_services
 _LOGGER = logging.getLogger(__name__)
 
 PLATFORMS: list[Platform] = [Platform.SENSOR]
-
-STATISTICS_SENSOR_KEYS: tuple[str, ...] = ("yesterday_usage",)
-PRICES_SENSOR_KEYS: tuple[str, ...] = (
-    "prices",
-    "price_level",
-    "quarter_hourly_prices",
-    "quarter_hourly_price_level",
-)
 
 
 type GreenelyConfigEntry = ConfigEntry[GreenelyData]
@@ -55,11 +56,31 @@ class GreenelyData:
     prices_coordinator: GreenelyPricesCoordinator | None = None
 
 
+def _select_facility_id(facilities: list[dict[str, Any]] | None) -> str | None:
+    """Select the primary (or first valid) facility ID from a Greenely facilities list."""
+    if not facilities:
+        return None
+    valid_facilities = [
+        facility
+        for facility in facilities
+        if isinstance(facility, dict) and _is_valid_facility_id(facility.get("id"))
+    ]
+    if not valid_facilities:
+        return None
+    primary = next(
+        (f for f in valid_facilities if f.get("is_primary") is True),
+        valid_facilities[0],
+    )
+    return str(primary["id"]).strip()
+
+
 async def _async_resolve_facility_timezone(
     hass: HomeAssistant,
     entry: GreenelyConfigEntry,
     api: GreenelyApi,
     facility_id: str,
+    *,
+    facilities: list[dict[str, Any]] | None = None,
 ) -> tuple[tzinfo, str | None]:
     """Resolve the facility timezone from entry data or Greenely API, with HA fallback."""
     configured_tz = entry.data.get(GREENELY_FACILITY_TIMEZONE)
@@ -75,15 +96,16 @@ async def _async_resolve_facility_timezone(
         )
         return dt_util.get_default_time_zone(), None
 
-    try:
-        facilities = await api.async_get_facility_ids()
-    except GreenelyConnectionError as err:
-        _LOGGER.debug(
-            "Unable to look up timezone for Greenely facility %s (%s); using Home Assistant timezone",
-            facility_id,
-            err,
-        )
-        return dt_util.get_default_time_zone(), None
+    if facilities is None:
+        try:
+            facilities = await api.async_get_facility_ids()
+        except GreenelyConnectionError as err:
+            _LOGGER.debug(
+                "Unable to look up timezone for Greenely facility %s (%s); using Home Assistant timezone",
+                facility_id,
+                err,
+            )
+            return dt_util.get_default_time_zone(), None
 
     if facilities:
         for facility in facilities:
@@ -153,12 +175,16 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
     """Set up Greenely from a config entry."""
     email = entry.data[CONF_EMAIL]
     password = entry.data[CONF_PASSWORD]
+    integration = await async_get_integration(hass, DOMAIN)
 
     api = GreenelyApi(
         email,
         password,
         get_async_client(hass),
         language=getattr(hass.config, "language", None),
+        version=(
+            str(integration.version) if integration.version is not None else None
+        ),
     )
 
     configured_facility_id = entry.data.get(GREENELY_FACILITY_ID)
@@ -170,18 +196,31 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
     if has_configured_facility:
         api.set_facility_id(configured_facility_id)
 
+    prefetched_facilities: list[dict[str, Any]] | None = None
     try:
         await api.async_ensure_auth()
         if has_configured_facility:
             facility_id = str(configured_facility_id).strip()
         else:
-            fetched_facility_id = await api.async_get_facility_id()
+            prefetched_facilities = await api.async_get_facility_ids()
+            fetched_facility_id = _select_facility_id(prefetched_facilities)
             if not fetched_facility_id:
                 raise ConfigEntryNotReady(
                     translation_domain=DOMAIN,
                     translation_key="facility_lookup_failed",
                 )
-            facility_id = str(fetched_facility_id)
+            facility_id = fetched_facility_id
+            persisted_facility_id: int | str = (
+                int(facility_id)
+                if facility_id.isascii() and facility_id.isdigit()
+                else facility_id
+            )
+            update_kwargs: dict[str, Any] = {
+                "data": {**entry.data, GREENELY_FACILITY_ID: persisted_facility_id}
+            }
+            if getattr(entry, "unique_id", None) is None:
+                update_kwargs["unique_id"] = facility_id
+            hass.config_entries.async_update_entry(entry, **update_kwargs)
     except GreenelyAuthError as err:
         raise ConfigEntryAuthFailed(
             translation_domain=DOMAIN,
@@ -198,7 +237,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
 
     try:
         facility_tz, facility_timezone = await _async_resolve_facility_timezone(
-            hass, entry, api, facility_id
+            hass, entry, api, facility_id, facilities=prefetched_facilities
         )
     except GreenelyAuthError as err:
         raise ConfigEntryAuthFailed(
@@ -269,7 +308,6 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
         statistics_coordinator=statistics_coordinator,
         prices_coordinator=prices_coordinator,
     )
-    entry.async_on_unload(entry.add_update_listener(async_update_options))
 
     try:
         await hass.config_entries.async_forward_entry_setups(entry, PLATFORMS)
@@ -282,16 +320,11 @@ async def async_setup_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> 
     return True
 
 
-async def async_update_options(
-    hass: HomeAssistant, entry: GreenelyConfigEntry
-) -> None:
-    """Reload entry when options change."""
-    await hass.config_entries.async_reload(entry.entry_id)
-
-
 async def async_unload_entry(hass: HomeAssistant, entry: GreenelyConfigEntry) -> bool:
     """Unload a config entry."""
-    unload_ok = await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    unload_ok = bool(
+        await hass.config_entries.async_unload_platforms(entry, PLATFORMS)
+    )
     if unload_ok and getattr(entry, "runtime_data", None) is not None:
         if entry.runtime_data.statistics_coordinator is not None:
             await entry.runtime_data.statistics_coordinator.async_shutdown()

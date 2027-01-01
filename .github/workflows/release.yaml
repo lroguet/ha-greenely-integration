@@ -31,10 +31,21 @@ jobs:
         with:
           python-version: "3.13"
 
+      - name: Install dependencies
+        run: pip install pytest pytest-cov ruff mypy pyyaml
+
+      - name: Lint with Ruff
+        run: ruff check custom_components tests
+
+      - name: Type check with Mypy
+        run: mypy
+
       - name: Run tests before packaging
-        run: |
-          pip install pytest pytest-cov
-          python3 -m pytest tests -v --cov=custom_components/greenely_energy --cov-branch --cov-fail-under=95
+        run: >
+          python3 -m pytest tests -v
+          --cov=custom_components/greenely_energy
+          --cov-branch
+          --cov-fail-under=95
 
       - name: Verify manifest version matches tag
         env:

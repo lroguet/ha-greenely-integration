@@ -24,9 +24,6 @@
       },
       "quarter_hourly_prices": {
         "default": "mdi:account-cash"
-      },
-      "yesterday_usage": {
-        "default": "mdi:lightning-bolt"
       }
     }
   },

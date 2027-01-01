@@ -2,15 +2,24 @@
 
 from __future__ import annotations
 
+import ast
+import importlib
 import json
 import re
 import struct
 import unittest
 
+import yaml
+
 try:
-    from tests.common import REPO_ROOT
+    from tests.common import REPO_ROOT, install_ha_stubs
 except ModuleNotFoundError:
-    from common import REPO_ROOT
+    from common import REPO_ROOT, install_ha_stubs
+
+install_ha_stubs()
+
+const_mod = importlib.import_module("custom_components.greenely_energy.const")
+services_mod = importlib.import_module("custom_components.greenely_energy.services")
 
 
 class TestIntegrationMetadata(unittest.TestCase):
@@ -30,6 +39,7 @@ class TestIntegrationMetadata(unittest.TestCase):
         )
         self.assertNotIn("translations", manifest)
         self.assertFalse((comp_dir / "strings.json").exists())
+        self.assertTrue((comp_dir / "py.typed").exists())
 
         hacs = json.loads((REPO_ROOT / "hacs.json").read_text(encoding="utf-8"))
         self.assertEqual(hacs["name"], "Greenely Energy")
@@ -98,6 +108,11 @@ class TestIntegrationMetadata(unittest.TestCase):
                 for step_id in steps:
                     step = data[section]["step"][step_id]
                     self.assertIn(
+                        "description",
+                        step,
+                        msg=f"Missing description in {lang}.json {section}.step.{step_id}",
+                    )
+                    self.assertIn(
                         "data_description",
                         step,
                         msg=f"Missing data_description in {lang}.json {section}.step.{step_id}",
@@ -107,6 +122,11 @@ class TestIntegrationMetadata(unittest.TestCase):
                         set(step["data"].keys()),
                         msg=f"data_description mismatch in {lang}.json {section}.step.{step_id}",
                     )
+            self.assertIn(
+                "no_features_enabled",
+                data["options"]["error"],
+                msg=f"Missing options.error.no_features_enabled in {lang}.json",
+            )
 
         self.assertIn("price_level", en["entity"]["sensor"])
         self.assertEqual(
@@ -174,27 +194,100 @@ class TestIntegrationMetadata(unittest.TestCase):
                 "hourly_data_fetch_failed",
                 "invalid_day",
                 "invalid_resolution",
+                "no_loaded_entries",
                 "prices_disabled",
                 "prices_unavailable",
                 "spot_prices_fetch_failed",
             },
         )
 
+    def test_code_translation_keys_exist_in_all_translations(self) -> None:
+        comp_dir = REPO_ROOT / "custom_components" / "greenely_energy"
+        trans_dir = comp_dir / "translations"
+        translations = {
+            path.stem: json.loads(path.read_text(encoding="utf-8"))
+            for path in sorted(trans_dir.glob("*.json"))
+        }
+
+        entity_keys: set[str] = set()
+        exception_keys: set[str] = set()
+
+        for py_path in sorted(comp_dir.glob("*.py")):
+            tree = ast.parse(py_path.read_text(encoding="utf-8"), filename=str(py_path))
+            for node in ast.walk(tree):
+                if isinstance(node, ast.Assign):
+                    if (
+                        any(
+                            isinstance(target, ast.Name)
+                            and target.id == "_attr_translation_key"
+                            for target in node.targets
+                        )
+                        and isinstance(node.value, ast.Constant)
+                        and isinstance(node.value.value, str)
+                    ):
+                        entity_keys.add(node.value.value)
+                elif isinstance(node, ast.Call):
+                    func_name = (
+                        node.func.id
+                        if isinstance(node.func, ast.Name)
+                        else (
+                            node.func.attr
+                            if isinstance(node.func, ast.Attribute)
+                            else ""
+                        )
+                    )
+                    for kw in node.keywords:
+                        if (
+                            kw.arg == "translation_key"
+                            and isinstance(kw.value, ast.Constant)
+                            and isinstance(kw.value.value, str)
+                        ):
+                            if "EntityDescription" in func_name:
+                                entity_keys.add(kw.value.value)
+                            else:
+                                exception_keys.add(kw.value.value)
+
+        self.assertTrue(entity_keys, "Expected to discover entity translation keys")
+        self.assertTrue(
+            exception_keys, "Expected to discover exception translation keys"
+        )
+
+        for lang, data in translations.items():
+            for key in sorted(entity_keys):
+                self.assertIn(
+                    key,
+                    data["entity"]["sensor"],
+                    msg=f"Missing entity.sensor.{key} in {lang}.json",
+                )
+            for key in sorted(exception_keys):
+                self.assertIn(
+                    key,
+                    data["exceptions"],
+                    msg=f"Missing exceptions.{key} in {lang}.json",
+                )
+
     def test_icons_json_valid_and_matches_entities_and_services(self) -> None:
-        icons_path = REPO_ROOT / "custom_components" / "greenely_energy" / "icons.json"
+        comp_dir = REPO_ROOT / "custom_components" / "greenely_energy"
+        icons_path = comp_dir / "icons.json"
         self.assertTrue(icons_path.exists())
         icons = json.loads(icons_path.read_text(encoding="utf-8"))
+        en = json.loads(
+            (comp_dir / "translations" / "en.json").read_text(encoding="utf-8")
+        )
 
         sensor_icons = icons["entity"]["sensor"]
+        self.assertNotIn("yesterday_usage", sensor_icons)
         self.assertEqual(
             set(sensor_icons.keys()),
             {
-                "yesterday_usage",
                 "prices",
                 "price_level",
                 "quarter_hourly_prices",
                 "quarter_hourly_price_level",
             },
+        )
+        self.assertTrue(
+            set(sensor_icons.keys()).issubset(set(en["entity"]["sensor"].keys()))
         )
         valid_price_levels = {
             "very_cheap",
@@ -213,23 +306,61 @@ class TestIntegrationMetadata(unittest.TestCase):
                     state_icon, spec["default"], msg=f"{key}.{state_key}"
                 )
 
+        self.assertEqual(set(icons["services"].keys()), set(en["services"].keys()))
         self.assertTrue(icons["services"]["get_prices"]["service"].startswith("mdi:"))
 
     def test_services_yaml_matches_translations(self) -> None:
-        services_yaml = (
-            REPO_ROOT / "custom_components" / "greenely_energy" / "services.yaml"
-        )
+        comp_dir = REPO_ROOT / "custom_components" / "greenely_energy"
+        services_yaml = comp_dir / "services.yaml"
         self.assertTrue(services_yaml.exists())
-        text = services_yaml.read_text(encoding="utf-8")
-        for expected in (
-            "get_prices:",
-            "config_entry:",
-            "resolution:",
-            "day:",
-            "translation_key: price_resolution",
-            "translation_key: price_day",
-        ):
-            self.assertIn(expected, text)
+        parsed = yaml.safe_load(services_yaml.read_text(encoding="utf-8"))
+        self.assertIsInstance(parsed, dict)
+        self.assertEqual(set(parsed.keys()), {services_mod.SERVICE_GET_PRICES})
+
+        get_prices = parsed[services_mod.SERVICE_GET_PRICES]
+        fields = get_prices["fields"]
+        self.assertEqual(
+            set(fields.keys()),
+            {
+                services_mod.ATTR_CONFIG_ENTRY,
+                services_mod.ATTR_RESOLUTION,
+                services_mod.ATTR_DAY,
+            },
+        )
+        self.assertEqual(
+            fields["config_entry"]["selector"]["config_entry"]["integration"],
+            const_mod.DOMAIN,
+        )
+
+        res_field = fields["resolution"]
+        self.assertEqual(res_field["default"], services_mod.RESOLUTION_HOURLY)
+        res_select = res_field["selector"]["select"]
+        self.assertEqual(res_select["options"], list(services_mod.VALID_RESOLUTIONS))
+        self.assertEqual(res_select["translation_key"], "price_resolution")
+
+        day_field = fields["day"]
+        self.assertEqual(day_field["default"], services_mod.DAY_ALL)
+        day_select = day_field["selector"]["select"]
+        self.assertEqual(day_select["options"], list(services_mod.VALID_DAYS))
+        self.assertEqual(day_select["translation_key"], "price_day")
+
+        for lang_path in sorted((comp_dir / "translations").glob("*.json")):
+            data = json.loads(lang_path.read_text(encoding="utf-8"))
+            self.assertEqual(
+                set(data["services"][services_mod.SERVICE_GET_PRICES]["fields"].keys()),
+                set(fields.keys()),
+                msg=f"Service fields mismatch in {lang_path.name}",
+            )
+            self.assertEqual(
+                set(data["selector"][res_select["translation_key"]]["options"].keys()),
+                set(res_select["options"]),
+                msg=f"price_resolution options mismatch in {lang_path.name}",
+            )
+            self.assertEqual(
+                set(data["selector"][day_select["translation_key"]]["options"].keys()),
+                set(day_select["options"]),
+                msg=f"price_day options mismatch in {lang_path.name}",
+            )
 
     def test_brand_assets_exist_with_expected_dimensions(self) -> None:
         brand_dir = REPO_ROOT / "custom_components" / "greenely_energy" / "brand"

@@ -168,6 +168,9 @@
         "invalid_resolution": {
             "message": "Tuntematon hintatarkkuus {resolution}. Valitse hourly tai quarter_hourly."
         },
+        "no_loaded_entries": {
+            "message": "Ladattuja Greenely Energy -määrityksiä ei ole saatavilla."
+        },
         "prices_disabled": {
             "message": "Pörssihintojen seuranta on poistettu käytöstä tässä Greenely Energy -määrityksessä."
         },
@@ -179,6 +182,9 @@
         }
     },
     "options": {
+        "error": {
+            "no_features_enabled": "Vähintään yhden ominaisuuden (Energianäkymän tilastot tai Pörssihinnat) on oltava käytössä."
+        },
         "step": {
             "init": {
                 "data": {
@@ -191,6 +197,7 @@
                     "prices": "Ota käyttöön tunti- ja varttikohtaiset pörssihinta-anturit, hintatasoanturit sekä get_prices-toiminto.",
                     "statistics_backfill_days": "Ensimmäisen käyttöönoton yhteydessä tuotavan tuntihistorian päivien määrä (1–3650)."
                 },
+                "description": "Valitse käytettävät Greenely-ominaisuudet. Historiapäivät koskevat vain ensimmäistä tuontia; ominaisuuden poistaminen käytöstä poistaa sen entiteetit uudelleenlatauksessa.",
                 "title": "Greenely Energy -asetukset"
             }
         }

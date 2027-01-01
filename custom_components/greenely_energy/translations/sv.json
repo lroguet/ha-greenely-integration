@@ -168,6 +168,9 @@
         "invalid_resolution": {
             "message": "Ogiltig prisupplösning {resolution}. Välj hourly eller quarter_hourly."
         },
+        "no_loaded_entries": {
+            "message": "Inga laddade Greenely Energy-konfigurationer är tillgängliga."
+        },
         "prices_disabled": {
             "message": "Spotpriser är inaktiverade för denna Greenely Energy-konfiguration."
         },
@@ -179,6 +182,9 @@
         }
     },
     "options": {
+        "error": {
+            "no_features_enabled": "Minst en funktion (Statistik för energidashboard eller Spotpriser) måste vara aktiverad."
+        },
         "step": {
             "init": {
                 "data": {
@@ -191,6 +197,7 @@
                     "prices": "Aktivera tim- och kvartsvisa spotprissensorer, prisnivåsensorer och åtgärden get_prices.",
                     "statistics_backfill_days": "Antal dagar av timhistorik att importera vid första installationen (1–3650)."
                 },
+                "description": "Välj vilka Greenely-funktioner som ska vara aktiverade. Historikdagar gäller bara vid den första importen; inaktivering av en funktion tar bort dess entiteter vid omladdning.",
                 "title": "Greenely Energy-inställningar"
             }
         }

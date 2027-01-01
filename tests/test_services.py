@@ -303,18 +303,19 @@ class TestServices(unittest.TestCase):
         services_mod.async_setup_services(hass)
         sample = _make_sample_prices_data()
 
-        # Invalid resolution
-        with self.assertRaises(ServiceValidationError) as ctx:
-            asyncio.run(
-                hass.services.async_call(
-                    const_mod.DOMAIN,
-                    services_mod.SERVICE_GET_PRICES,
-                    {"resolution": "daily"},
-                    blocking=True,
-                    return_response=True,
+        # Invalid resolution (string and non-string)
+        for bad_res in ("daily", 123):
+            with self.assertRaises(ServiceValidationError) as ctx:
+                asyncio.run(
+                    hass.services.async_call(
+                        const_mod.DOMAIN,
+                        services_mod.SERVICE_GET_PRICES,
+                        {"resolution": bad_res},
+                        blocking=True,
+                        return_response=True,
+                    )
                 )
-            )
-        self.assertEqual(ctx.exception.translation_key, "invalid_resolution")
+            self.assertEqual(ctx.exception.translation_key, "invalid_resolution")
 
         # Invalid day
         with self.assertRaises(ServiceValidationError) as ctx:
@@ -329,7 +330,7 @@ class TestServices(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.translation_key, "invalid_day")
 
-        # No loaded entries at all -> HomeAssistantError (prices_unavailable)
+        # No loaded entries at all -> HomeAssistantError (no_loaded_entries)
         with self.assertRaises(HomeAssistantError) as ctx:
             asyncio.run(
                 hass.services.async_call(
@@ -340,7 +341,39 @@ class TestServices(unittest.TestCase):
                     return_response=True,
                 )
             )
-        self.assertEqual(ctx.exception.translation_key, "prices_unavailable")
+        self.assertNotIsInstance(ctx.exception, ServiceValidationError)
+        self.assertEqual(ctx.exception.translation_key, "no_loaded_entries")
+
+        # Loaded entry with runtime_data=None is treated as not loaded
+        hass.config_entries._entries["no_runtime"] = types.SimpleNamespace(
+            entry_id="no_runtime",
+            domain=const_mod.DOMAIN,
+            state=ConfigEntryState.LOADED,
+            runtime_data=None,
+        )
+        with self.assertRaises(HomeAssistantError) as ctx:
+            asyncio.run(
+                hass.services.async_call(
+                    const_mod.DOMAIN,
+                    services_mod.SERVICE_GET_PRICES,
+                    {},
+                    blocking=True,
+                    return_response=True,
+                )
+            )
+        self.assertEqual(ctx.exception.translation_key, "no_loaded_entries")
+        with self.assertRaises(ServiceValidationError) as ctx:
+            asyncio.run(
+                hass.services.async_call(
+                    const_mod.DOMAIN,
+                    services_mod.SERVICE_GET_PRICES,
+                    {"config_entry": "no_runtime"},
+                    blocking=True,
+                    return_response=True,
+                )
+            )
+        self.assertEqual(ctx.exception.translation_key, "config_entry_not_found")
+        hass.config_entries._entries.clear()
 
         # Empty string config_entry is treated as omitted when a single loaded entry exists
         hass.config_entries._entries["single_ok"] = _make_loaded_entry(
@@ -358,11 +391,11 @@ class TestServices(unittest.TestCase):
         self.assertEqual(res_blank["prices"][0]["price"], 1.2)
         hass.config_entries._entries.clear()
 
-        # No entries with prices enabled -> HomeAssistantError (prices_disabled)
+        # No entries with prices enabled -> ServiceValidationError (prices_disabled)
         hass.config_entries._entries["e_disabled"] = _make_loaded_entry(
             "e_disabled", with_coordinator=False
         )
-        with self.assertRaises(HomeAssistantError) as ctx:
+        with self.assertRaises(ServiceValidationError) as ctx:
             asyncio.run(
                 hass.services.async_call(
                     const_mod.DOMAIN,
@@ -374,8 +407,8 @@ class TestServices(unittest.TestCase):
             )
         self.assertEqual(ctx.exception.translation_key, "prices_disabled")
 
-        # Explicit config_entry with prices disabled -> prices_disabled
-        with self.assertRaises(HomeAssistantError) as ctx:
+        # Explicit config_entry with prices disabled -> ServiceValidationError (prices_disabled)
+        with self.assertRaises(ServiceValidationError) as ctx:
             asyncio.run(
                 hass.services.async_call(
                     const_mod.DOMAIN,
@@ -386,6 +419,24 @@ class TestServices(unittest.TestCase):
                 )
             )
         self.assertEqual(ctx.exception.translation_key, "prices_disabled")
+
+        # Multi-entry where entry A has prices enabled and entry B has prices disabled
+        # selects entry A cleanly when config_entry is omitted
+        hass.config_entries._entries["e_enabled"] = _make_loaded_entry(
+            "e_enabled", prices_data=sample
+        )
+        res_single_priced = asyncio.run(
+            hass.services.async_call(
+                const_mod.DOMAIN,
+                services_mod.SERVICE_GET_PRICES,
+                {"day": "current_day"},
+                blocking=True,
+                return_response=True,
+            )
+        )
+        self.assertEqual(len(res_single_priced["prices"]), 1)
+        self.assertEqual(res_single_priced["prices"][0]["price"], 1.2)
+        del hass.config_entries._entries["e_enabled"]
 
         # Explicit config_entry not found / wrong domain / not loaded -> ServiceValidationError
         hass.config_entries._entries["other"] = _make_loaded_entry(
@@ -457,15 +508,15 @@ class TestServices(unittest.TestCase):
         self.assertEqual(res_explicit["prices"][0]["price"], 1.2)
 
     def test_get_prices_schema_and_dst_synthesis_fold_handling(self) -> None:
-        # Schema accepts None/str for config_entry and str for resolution/day so handler
+        # Schema accepts None/str for config_entry, resolution, and day so handler
         # raises translated ServiceValidationError instead of raw vol.Invalid
         schema_fields = {
             marker.schema: (marker.default, validator)
             for marker, validator in services_mod.GET_PRICES_SCHEMA.items()
         }
         self.assertEqual(schema_fields["config_entry"], (None, ("any", (None, str))))
-        self.assertEqual(schema_fields["resolution"], ("hourly", str))
-        self.assertEqual(schema_fields["day"], ("all", str))
+        self.assertEqual(schema_fields["resolution"], ("hourly", ("any", (None, str))))
+        self.assertEqual(schema_fields["day"], ("all", ("any", (None, str))))
 
         # _synthesize_slots disambiguates repeated 02:00 on autumn DST fall-back
         dst_entries = [
@@ -519,6 +570,67 @@ class TestServices(unittest.TestCase):
                 }
             ],
         )
+
+    def test_get_prices_normalization_currency_fallback_and_empty_schedule(
+        self,
+    ) -> None:
+        hass = HomeAssistant()
+        hass.config = types.SimpleNamespace(currency=None)
+        sample = _make_sample_prices_data()
+        hass.config_entries._entries["entry_1"] = _make_loaded_entry(
+            "entry_1", prices_data=sample
+        )
+        services_mod.async_setup_services(hass)
+
+        # None resolution/day default to hourly/all, currency falls back to DEFAULT_CURRENCY
+        res_none = asyncio.run(
+            hass.services.async_call(
+                const_mod.DOMAIN,
+                services_mod.SERVICE_GET_PRICES,
+                {"resolution": None, "day": None},
+                blocking=True,
+                return_response=True,
+            )
+        )
+        self.assertEqual(res_none["currency"], const_mod.DEFAULT_CURRENCY)
+        self.assertEqual(res_none["unit"], f"{const_mod.DEFAULT_CURRENCY}/kWh")
+        self.assertEqual(res_none["resolution"], "hourly")
+        self.assertEqual(len(res_none["prices"]), 3)
+
+        # Whitespace-padded resolution and day are stripped cleanly
+        res_padded = asyncio.run(
+            hass.services.async_call(
+                const_mod.DOMAIN,
+                services_mod.SERVICE_GET_PRICES,
+                {"resolution": " hourly ", "day": " current_day "},
+                blocking=True,
+                return_response=True,
+            )
+        )
+        self.assertEqual(res_padded["resolution"], "hourly")
+        self.assertEqual(len(res_padded["prices"]), 1)
+        self.assertEqual(res_padded["prices"][0]["price"], 1.2)
+
+        # Empty schedule (e.g. next_day before tomorrow's prices are published) returns []
+        no_next_data = prices_mod.GreenelyPricesData(
+            current_day=[
+                {"date": "2026-12-04", "time": "10:00", "price": 1.0, "level": "normal"}
+            ],
+            next_day=[],
+        )
+        hass.config_entries._entries["entry_1"] = _make_loaded_entry(
+            "entry_1", prices_data=no_next_data
+        )
+        res_empty = asyncio.run(
+            hass.services.async_call(
+                const_mod.DOMAIN,
+                services_mod.SERVICE_GET_PRICES,
+                {"resolution": "hourly", "day": "next_day"},
+                blocking=True,
+                return_response=True,
+            )
+        )
+        self.assertEqual(res_empty["prices"], [])
 
 
 if __name__ == "__main__":

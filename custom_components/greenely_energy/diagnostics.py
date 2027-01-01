@@ -19,8 +19,20 @@ TO_REDACT = {
     "unique_id",
     "jwt",
     "Authorization",
+    "authorization",
     "street",
     "zip_code",
+    "city",
+    "address",
+    "latitude",
+    "longitude",
+    "user_id",
+    "account_id",
+    "metering_id",
+    "metering_point_id",
+    "ean",
+    "token",
+    "access_token",
 }
 
 
@@ -42,7 +54,7 @@ async def async_get_config_entry_diagnostics(
         else {"enabled": False}
     )
 
-    return async_redact_data(
+    result: dict[str, Any] = async_redact_data(
         {
             "entry": {
                 "title": entry.title,
@@ -57,3 +69,4 @@ async def async_get_config_entry_diagnostics(
         },
         TO_REDACT,
     )
+    return result

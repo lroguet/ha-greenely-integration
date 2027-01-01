@@ -90,13 +90,26 @@ class TestSensors(unittest.TestCase):
         self.assertTrue(sensor.entity_registry_enabled_default)
         self.assertIsNone(sensor._attr_icon)
         self.assertEqual(sensor.suggested_display_precision, 2)
+        expected_unrecorded = frozenset(
+            {
+                "current_day",
+                "next_day",
+                "previous_day",
+                "price_ratio",
+                "reference_average",
+            }
+        )
+        self.assertEqual(sensor_mod.PRICE_UNRECORDED_ATTRIBUTES, expected_unrecorded)
+        self.assertEqual(
+            sensor_mod.PRICE_SCHEDULE_UNRECORDED_ATTRIBUTES, expected_unrecorded
+        )
         self.assertEqual(
             sensor_mod.GreenelyPricesSensor._unrecorded_attributes,
-            frozenset({"current_day", "next_day", "previous_day"}),
+            expected_unrecorded,
         )
         self.assertEqual(
             sensor_mod.GreenelyPricesSensor._combined_unrecorded_attributes,
-            frozenset({"current_day", "next_day", "previous_day"}),
+            expected_unrecorded,
         )
         self.assertNotIn("_unrecorded_attributes", sensor.__dict__)
         self.assertEqual(sensor.state_class, "measurement")
@@ -182,7 +195,15 @@ class TestSensors(unittest.TestCase):
         self.assertEqual(sensor.suggested_display_precision, 2)
         self.assertEqual(
             sensor._combined_unrecorded_attributes,
-            frozenset({"current_day", "next_day", "previous_day"}),
+            frozenset(
+                {
+                    "current_day",
+                    "next_day",
+                    "previous_day",
+                    "price_ratio",
+                    "reference_average",
+                }
+            ),
         )
         self.assertIsNone(sensor.native_value)
         self.assertEqual(sensor.extra_state_attributes, {})

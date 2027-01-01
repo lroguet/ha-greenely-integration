@@ -357,7 +357,9 @@ class TestPricesCoordinator(unittest.TestCase):
         self.assertEqual(coord.data.quarter_hourly_previous_day[0]["date"], "2026-11-29")
         self.assertEqual(coord.data.quarter_hourly_next_day, [])
 
-        # Missing next day after midnight sets needs_refresh=True and schedules refresh once
+        # Missing next day after midnight sets needs_refresh=True, schedules refresh once,
+        # and does NOT emit a transient unknown state via async_update_listeners()
+        calls_before_midnight = len(listener_calls)
         with (
             patch.object(
                 coord_mod.dt_util,
@@ -371,10 +373,43 @@ class TestPricesCoordinator(unittest.TestCase):
         ):
             coord._handle_price_boundary(datetime(2026, 12, 1, 0, 0, 1, tzinfo=STOCKHOLM))
         create_task_mock.assert_called_once_with("coro")
+        self.assertEqual(len(listener_calls), calls_before_midnight)
         self.assertEqual(coord.data.current_day, [])
         self.assertEqual(coord.data.quarter_hourly_current_day, [])
         self.assertEqual(coord.data.previous_day[0]["date"], "2026-11-30")
         self.assertEqual(coord.data.quarter_hourly_previous_day[0]["date"], "2026-11-30")
+
+        # When config_entry provides async_create_background_task, boundary refresh uses it
+        bg_entry = MagicMock()
+        bg_entry.async_create_background_task = MagicMock()
+        bg_coord = coord_mod.GreenelyPricesCoordinator(
+            hass, api, "123", config_entry=bg_entry
+        )
+        bg_coord.data = prices_mod.GreenelyPricesData(
+            current_price=0.6,
+            current_day=[{"date": "2026-11-30", "time": "23:00", "price": 0.6}],
+        )
+        bg_listeners: list[int] = []
+        bg_coord.async_add_listener(lambda: bg_listeners.append(1))
+        with (
+            patch.object(
+                coord_mod.dt_util,
+                "now",
+                return_value=datetime(2026, 12, 1, 0, 0, 1, tzinfo=STOCKHOLM),
+            ),
+            patch.object(
+                bg_coord,
+                "async_request_refresh",
+                new=MagicMock(return_value="bg_coro"),
+            ),
+        ):
+            bg_coord._handle_price_boundary(
+                datetime(2026, 12, 1, 0, 0, 1, tzinfo=STOCKHOLM)
+            )
+        bg_entry.async_create_background_task.assert_called_once_with(
+            hass, "bg_coro", f"{bg_coord.name}_boundary_refresh"
+        )
+        self.assertEqual(bg_listeners, [])
 
         # Subsequent boundaries while current_day is already empty or during an outage
         # must NOT schedule duplicate refreshes (coordinator's own 15m timer handles retries)
@@ -391,12 +426,15 @@ class TestPricesCoordinator(unittest.TestCase):
             )
         create_task_mock_2.assert_not_called()
 
-        # Even if a schedule was present, when last_update_success is already False
-        # (outage retry timer active), midnight rollover skips duplicate refresh
-        coord.data = prices_mod.GreenelyPricesData(
-            current_day=[{"date": "2026-11-30", "time": "23:00", "price": 0.6}]
+        # When last_update_success is False (outage retry timer active), _handle_price_boundary
+        # returns immediately without mutating data, notifying listeners, or scheduling refresh
+        outage_data = prices_mod.GreenelyPricesData(
+            current_price=0.6,
+            current_day=[{"date": "2026-11-30", "time": "23:00", "price": 0.6}],
         )
+        coord.data = outage_data
         coord.last_update_success = False
+        calls_before_outage = len(listener_calls)
         with (
             patch.object(
                 coord_mod.dt_util,
@@ -407,6 +445,8 @@ class TestPricesCoordinator(unittest.TestCase):
         ):
             coord._handle_price_boundary(datetime(2026, 12, 1, 0, 0, 1, tzinfo=STOCKHOLM))
         create_task_mock_3.assert_not_called()
+        self.assertIs(coord.data, outage_data)
+        self.assertEqual(len(listener_calls), calls_before_outage)
 
         unsub()
         self.assertEqual(len(hass._time_change_listeners), 0)
@@ -904,7 +944,7 @@ class TestPricesCoordinator(unittest.TestCase):
         self.assertEqual(parsed.quarter_hourly_current_price, 1.1)
 
         # Naive now_local fallback also works cleanly
-        naive_now = datetime(2026, 12, 4, 10, 0)
+        naive_now = datetime(2026, 12, 4, 10, 0)  # noqa: DTZ001
         parsed_naive = prices_mod.parse_spot_prices_data(malformed, naive_now)
         self.assertEqual(parsed_naive.current_price, 1.2)
         self.assertEqual(parsed_naive.quarter_hourly_current_price, 1.1)
@@ -1156,9 +1196,6 @@ class TestPricesCoordinator(unittest.TestCase):
         conn_api = MagicMock()
         conn_api.async_get_spot_price = AsyncMock()
         conn_api.async_get_monthly_cost = AsyncMock()
-        api.async_ensure_auth = AsyncMock()
-        api.async_get_spot_price = AsyncMock()
-        api.async_get_monthly_cost = AsyncMock()
         conn_api.async_get_spot_price.side_effect = api_mod.GreenelyConnectionError("503")
         conn_coord = coord_mod.GreenelyPricesCoordinator(hass, conn_api, "123")
         conn_coord.update_interval = timedelta(seconds=35)
@@ -1177,9 +1214,6 @@ class TestPricesCoordinator(unittest.TestCase):
         fresh_api = MagicMock()
         fresh_api.async_get_spot_price = AsyncMock()
         fresh_api.async_get_monthly_cost = AsyncMock()
-        api.async_ensure_auth = AsyncMock()
-        api.async_get_spot_price = AsyncMock()
-        api.async_get_monthly_cost = AsyncMock()
         fresh_api.async_get_spot_price.return_value = None
         fresh_coord = coord_mod.GreenelyPricesCoordinator(hass, fresh_api, "123")
         fresh_coord.update_interval = timedelta(seconds=30)
@@ -1471,6 +1505,26 @@ class TestPricesCoordinator(unittest.TestCase):
         self.assertIsNone(crossed.current_month)
         self.assertEqual(crossed.current_day[0]["date"], "2026-12-01")
 
+        # DST fall-back quarter-boundary crossing where local wall-clock date/hour/minute
+        # are identical (02:00+02:00 -> 02:00+01:00) still detects UTC 15m boundary change
+        dst_coord = coord_mod.GreenelyPricesCoordinator(hass, api, "123")
+        api.async_get_spot_price.return_value = {
+            "data": _make_epoch_day_spot_payload(date(2026, 10, 25), step=10000)
+        }
+        api.async_get_monthly_cost.return_value = {"0": {"cost": 1000000}}
+        dst_now = iter(
+            [
+                datetime(2026, 10, 25, 2, 0, 0, fold=0, tzinfo=STOCKHOLM),
+                datetime(2026, 10, 25, 2, 0, 0, fold=1, tzinfo=STOCKHOLM),
+            ]
+        )
+        with patch.object(
+            coord_mod.dt_util, "now", side_effect=lambda _tz=None: next(dst_now)
+        ):
+            dst_data = asyncio.run(dst_coord.async_refresh())
+        # Fold=1 is idx=3 -> 1.30 (fold=0 was idx=2 -> 1.20)
+        self.assertEqual(dst_data.current_price, 1.3)
+
     def test_cross_border_facility_timezone_and_helsinki_midnight_day_ahead_window(
         self,
     ) -> None:
@@ -1559,6 +1613,48 @@ class TestPricesCoordinator(unittest.TestCase):
         self.assertEqual(coord.data.current_price, 1.2)
         self.assertEqual(coord.data.previous_day[0]["date"], "2026-12-05")
         self.assertEqual(coord.data.next_day, [])
+
+    def test_collect_price_slots_direct_and_synthesized_dst(self) -> None:
+        # Populated slots path (hourly & quarter-hourly, single day & all)
+        payload = {
+            "data": {
+                **_make_epoch_day_spot_payload(date(2026, 12, 4), base_price=100000),
+                **_make_epoch_day_spot_payload(date(2026, 12, 5), base_price=120000),
+            }
+        }
+        parsed = prices_mod.parse_spot_prices_data(
+            payload, datetime(2026, 12, 4, 10, 0, tzinfo=STOCKHOLM)
+        )
+        hourly_today = prices_mod.collect_price_slots(
+            parsed, "hourly", "current_day", STOCKHOLM
+        )
+        self.assertEqual(len(hourly_today), 24)
+        quarter_all = prices_mod.collect_price_slots(
+            parsed, "quarter_hourly", "all", STOCKHOLM
+        )
+        self.assertEqual(len(quarter_all), 192)
+
+        # Synthesized slots fallback (including DST fall-back repeated 02:00 hour)
+        manual = prices_mod.GreenelyPricesData(
+            current_day=[
+                {"date": "2026-10-25", "time": "02:00", "price": 1.2, "level": "normal"},
+                {"date": "2026-10-25", "time": "02:00", "price": 1.3, "level": "normal"},
+            ],
+            quarter_hourly_current_day=[
+                {"date": "2026-10-25", "time": "02:00", "price": 1.25, "level": "normal"},
+            ],
+        )
+        synth_hourly = prices_mod.collect_price_slots(
+            manual, "hourly", "current_day", STOCKHOLM
+        )
+        self.assertEqual(len(synth_hourly), 2)
+        self.assertEqual(synth_hourly[0].start.isoformat(), "2026-10-25T02:00:00+02:00")
+        self.assertEqual(synth_hourly[1].start.isoformat(), "2026-10-25T02:00:00+01:00")
+        synth_quarter = prices_mod.collect_price_slots(
+            manual, "quarter_hourly", "current_day", STOCKHOLM
+        )
+        self.assertEqual(len(synth_quarter), 1)
+        self.assertEqual(synth_quarter[0].end - synth_quarter[0].start, timedelta(minutes=15))
 
 
 if __name__ == "__main__":

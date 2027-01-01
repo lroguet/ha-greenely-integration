@@ -2,10 +2,12 @@
 
 from __future__ import annotations
 
+import asyncio
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 import logging
+import time
 from typing import TYPE_CHECKING, Any
 
 from homeassistant.components.recorder import get_instance
@@ -22,7 +24,12 @@ from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, Upda
 from homeassistant.util import dt as dt_util
 
 from .api import GreenelyApi, GreenelyAuthError, GreenelyConnectionError
-from .const import DEFAULT_CURRENCY, DEFAULT_STATISTICS_BACKFILL_DAYS, DOMAIN
+from .const import (
+    DEFAULT_CURRENCY,
+    DEFAULT_STATISTICS_BACKFILL_DAYS,
+    DOMAIN,
+    INITIAL_SYNC_DAYS,
+)
 from .prices import (
     DAY_AHEAD_RETRY_INTERVAL,
     MONTHLY_COST_REFRESH_INTERVAL,
@@ -46,6 +53,7 @@ from .statistics import (
     RECONCILE_LOOKBACK_DAYS,
     STATISTICS_UPDATE_INTERVAL,
     GreenelyStatisticsData,
+    build_backfill_shifted_statistic_data,
     build_cost_metadata,
     build_energy_metadata,
     build_reconciled_statistic_data,
@@ -65,6 +73,8 @@ if TYPE_CHECKING:
     from . import GreenelyConfigEntry
 
 _LOGGER = logging.getLogger(__name__)
+
+PENDING_INITIAL_IMPORT_TIMEOUT_SECONDS = 600.0
 
 
 class _OutageState:
@@ -98,6 +108,8 @@ class _OutageState:
 class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
     """Coordinator that polls Greenely hourly spot prices and current month cost."""
 
+    data: GreenelyPricesData | None
+
     def __init__(
         self,
         hass: HomeAssistant,
@@ -129,7 +141,7 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
 
     def diagnostics_summary(self) -> dict[str, Any]:
         """Return a redacted-safe diagnostics snapshot of prices coordinator state."""
-        data = self.data
+        data: GreenelyPricesData | None = self.data
         return {
             "enabled": True,
             "last_update_success": self.last_update_success,
@@ -147,6 +159,12 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
             ),
             "current_price": data.current_price if data is not None else None,
             "price_level": data.price_level if data is not None else None,
+            "quarter_hourly_current_price": (
+                data.quarter_hourly_current_price if data is not None else None
+            ),
+            "quarter_hourly_price_level": (
+                data.quarter_hourly_price_level if data is not None else None
+            ),
             "current_month": data.current_month if data is not None else None,
             "current_day_count": len(data.current_day) if data is not None else 0,
             "next_day_count": len(data.next_day) if data is not None else 0,
@@ -164,20 +182,17 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
 
     def _should_fetch_spot_prices(self, now_local: datetime) -> bool:
         """Return True if we should fetch fresh spot prices from the Greenely API."""
+        data: GreenelyPricesData | None = self.data
         today_local = now_local.date()
         tomorrow_local = today_local + timedelta(days=1)
         local_tz = now_local.tzinfo
-        if self.data is None or not is_complete_day(
-            self.data.current_day, today_local, local_tz
-        ):
+        if data is None or not is_complete_day(data.current_day, today_local, local_tz):
             return True
         if self._last_spot_price_date != today_local:
             return True
-        if is_day_ahead_window(now_local) and not is_complete_day(
-            self.data.next_day, tomorrow_local, local_tz
-        ):
-            return True
-        return False
+        return is_day_ahead_window(now_local) and not is_complete_day(
+            data.next_day, tomorrow_local, local_tz
+        )
 
     def _should_fetch_monthly_cost(
         self, now_local: datetime, now_utc: datetime
@@ -193,45 +208,51 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
     @callback
     def async_register_price_boundary_listener(self) -> Callable[[], None]:
         """Register a local :00/:15/:30/:45 clock listener to advance cached prices."""
-        return async_track_time_change(
+        unsub: Callable[[], None] = async_track_time_change(
             self.hass,
             self._handle_price_boundary,
             minute=QUARTER_BOUNDARY_MINUTES,
             second=1,
         )
+        return unsub
 
     @callback
     def _handle_price_boundary(self, _now: datetime) -> None:
         """Update entities at each quarter-hour boundary from cached daily schedules."""
-        if self.data is None:
+        data: GreenelyPricesData | None = self.data
+        if data is None or not self.last_update_success:
             return
-        had_schedule = bool(
-            self.data.current_day or self.data.quarter_hourly_current_day
-        )
+        had_schedule = bool(data.current_day or data.quarter_hourly_current_day)
         now_local = dt_util.now(self.facility_tz)
-        updated_data, needs_refresh = rollover_prices_data(self.data, now_local)
+        updated_data, needs_refresh = rollover_prices_data(data, now_local)
         self.data = updated_data
+        if needs_refresh and had_schedule:
+            if self.config_entry is not None and hasattr(
+                self.config_entry, "async_create_background_task"
+            ):
+                self.config_entry.async_create_background_task(
+                    self.hass,
+                    self.async_request_refresh(),
+                    f"{self.name}_boundary_refresh",
+                )
+            else:
+                self.hass.async_create_task(self.async_request_refresh())
+            return
         self.async_update_listeners()
-        if (
-            needs_refresh
-            and had_schedule
-            and self.last_update_success
-            and hasattr(self.hass, "async_create_task")
-        ):
-            self.hass.async_create_task(self.async_request_refresh())
 
     async def _async_fetch_spot_prices(
         self, now_local: datetime, today_local: date, local_tz: tzinfo
     ) -> tuple[GreenelyPricesData, bool]:
         """Fetch spot prices or roll over cached data on transient failures."""
+        data: GreenelyPricesData | None = self.data
         if not self._should_fetch_spot_prices(now_local):
-            assert self.data is not None
-            prices_data, _ = rollover_prices_data(self.data, now_local)
+            assert data is not None
+            prices_data, _ = rollover_prices_data(data, now_local)
             return prices_data, False
 
         rolled_fallback: GreenelyPricesData | None = None
-        if self.data is not None:
-            candidate, needs_refresh = rollover_prices_data(self.data, now_local)
+        if data is not None:
+            candidate, needs_refresh = rollover_prices_data(data, now_local)
             if not needs_refresh and candidate.current_day:
                 rolled_fallback = candidate
 
@@ -273,9 +294,10 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
         self, now_local: datetime, today_local: date, now_utc: datetime
     ) -> int | None:
         """Fetch current month's running cost or retain the previous month value."""
+        data: GreenelyPricesData | None = self.data
         current_year_month = (now_local.year, now_local.month)
         if not self._should_fetch_monthly_cost(now_local, now_utc):
-            return self.data.current_month if self.data is not None else None
+            return data.current_month if data is not None else None
 
         try:
             monthly_data = await self._api.async_get_monthly_cost(today_local)
@@ -293,11 +315,8 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
         self._monthly_cost_outage.mark_unavailable(
             "Failed to fetch Greenely monthly cost; retaining previous value"
         )
-        if (
-            self.data is not None
-            and self._last_monthly_cost_month == current_year_month
-        ):
-            return self.data.current_month
+        if data is not None and self._last_monthly_cost_month == current_year_month:
+            return data.current_month
         return None
 
     async def _async_update_data(self) -> GreenelyPricesData:
@@ -332,11 +351,7 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
             raise
 
         finish_local = dt_util.now(local_tz)
-        if (
-            finish_local.date() != now_local.date()
-            or finish_local.hour != now_local.hour
-            or finish_local.minute // 15 != now_local.minute // 15
-        ):
+        if int(finish_local.timestamp()) // 900 != int(now_local.timestamp()) // 900:
             prices_data, _ = rollover_prices_data(prices_data, finish_local)
             if (finish_local.year, finish_local.month) != current_year_month:
                 current_month = None
@@ -366,6 +381,8 @@ class GreenelyPricesCoordinator(DataUpdateCoordinator[GreenelyPricesData]):
 class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData]):
     """Coordinator that imports Greenely hourly energy and cost data into HA LTS."""
 
+    data: GreenelyStatisticsData | None
+
     def __init__(
         self,
         hass: HomeAssistant,
@@ -390,16 +407,30 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         self._cost_outage = _OutageState()
         self._backfill_completed: set[str] = set()
         self._backfill_logged: set[str] = set()
-        self._pending_initial_import: dict[str, int] = {}
+        self._pending_initial_import: dict[str, tuple[int, float]] = {}
+        self._stats_lock = asyncio.Lock()
+        self._backfill_tasks: set[asyncio.Task[None]] = set()
+        self._backfill_scheduled: set[str] = set()
+        self._initial_written_rows: dict[str, list[tuple[int, float]]] = {}
 
     @property
     def facility_tz(self) -> tzinfo:
         """Return the facility timezone, falling back to Home Assistant's default."""
         return self._facility_tz or dt_util.get_default_time_zone()
 
+    async def async_shutdown(self) -> None:
+        """Cancel any active background backfill tasks and shut down coordinator."""
+        tasks = list(self._backfill_tasks)
+        for task in tasks:
+            task.cancel()
+        if tasks:
+            await asyncio.gather(*tasks, return_exceptions=True)
+        self._backfill_tasks.clear()
+        await super().async_shutdown()
+
     def diagnostics_summary(self) -> dict[str, Any]:
         """Return a redacted-safe diagnostics snapshot of statistics coordinator state."""
-        data = self.data
+        data: GreenelyStatisticsData | None = self.data
         return {
             "enabled": True,
             "last_update_success": self.last_update_success,
@@ -411,6 +442,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
             "backfill_days": self._backfill_days,
             "poll_jitter_seconds": self._poll_jitter_seconds,
             "cost_sync_unavailable": self._cost_outage.is_unavailable,
+            "background_backfill_active": bool(self._backfill_tasks),
             "yesterday_date": (
                 data.yesterday_date.isoformat()
                 if data is not None and data.yesterday_date is not None
@@ -534,12 +566,13 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
             if from_entries is not None:
                 return from_entries
 
+        data: GreenelyStatisticsData | None = self.data
         if (
-            self.data is not None
-            and self.data.yesterday_date == yesterday_local
-            and self.data.yesterday_usage_kwh is not None
+            data is not None
+            and data.yesterday_date == yesterday_local
+            and data.yesterday_usage_kwh is not None
         ):
-            return self.data.yesterday_usage_kwh
+            return data.yesterday_usage_kwh
 
         # Fallback to Home Assistant's recorder DB when API polling was skipped
         # (e.g. right after a restart when today's completed hours are already stored).
@@ -569,7 +602,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
                 None,
                 {"change"},
             )
-        except Exception as err:  # pragma: no cover - defensive recorder guard
+        except Exception as err:
             _LOGGER.debug(
                 "Unable to read yesterday usage from recorder for %s: %s",
                 consumption_id,
@@ -606,139 +639,319 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         if already up to date.
         """
         statistic_id = metadata["statistic_id"]
-        last_stats = await get_instance(self.hass).async_add_executor_job(
-            get_last_statistics,
-            self.hass,
-            1,
-            statistic_id,
-            True,
-            {"sum"},
-        )
-        last_start_ts, last_sum = extract_last_stat(last_stats, statistic_id)
-        if last_start_ts is not None:
-            self._pending_initial_import.pop(statistic_id, None)
-        elif statistic_id in self._pending_initial_import:
-            _LOGGER.debug(
-                "Skipping statistics sync for %s while initial backfill awaits recorder commit",
+        async with self._stats_lock:
+            last_stats = await get_instance(self.hass).async_add_executor_job(
+                get_last_statistics,
+                self.hass,
+                1,
                 statistic_id,
+                True,
+                {"sum"},
             )
-            return None, self._pending_initial_import[statistic_id]
+            last_start_ts, last_sum = extract_last_stat(last_stats, statistic_id)
+            if last_start_ts is not None:
+                self._pending_initial_import.pop(statistic_id, None)
+            elif statistic_id in self._pending_initial_import:
+                pending_ts, recorded_at = self._pending_initial_import[statistic_id]
+                if (
+                    time.monotonic() - recorded_at
+                    < PENDING_INITIAL_IMPORT_TIMEOUT_SECONDS
+                ):
+                    _LOGGER.debug(
+                        "Skipping statistics sync for %s while initial backfill awaits recorder commit",
+                        statistic_id,
+                    )
+                    return None, pending_ts
+                self._pending_initial_import.pop(statistic_id, None)
+                _LOGGER.warning(
+                    "Initial statistics import for %s did not appear in recorder within %.0fs; retrying sync",
+                    statistic_id,
+                    PENDING_INITIAL_IMPORT_TIMEOUT_SECONDS,
+                )
 
-        current_hour_utc = now_local.astimezone(UTC).replace(
-            minute=0, second=0, microsecond=0
-        )
-        local_today = now_local.date()
-        # Request through tomorrow (exclusive) so any completed hours Greenely
-        # already has for today are included; build_statistic_data enforces
-        # dt_utc < current_hour_utc so in-progress/future hours are never written.
-        end_date = local_today + timedelta(days=1)
+            current_hour_utc = now_local.astimezone(UTC).replace(
+                minute=0, second=0, microsecond=0
+            )
+            local_today = now_local.date()
+            # Request through tomorrow (exclusive) so any completed hours Greenely
+            # already has for today are included; build_statistic_data enforces
+            # dt_utc < current_hour_utc so in-progress/future hours are never written.
+            end_date = local_today + timedelta(days=1)
 
-        window_sums: list[tuple[int, float]] = []
-        can_reconcile = False
+            window_sums: list[tuple[int, float]] = []
+            can_reconcile = False
 
-        if last_start_ts is None:
-            if statistic_id in self._backfill_completed:
-                lookback_days = min(self._backfill_days, RECONCILE_LOOKBACK_DAYS)
-                start_date = local_today - timedelta(days=lookback_days)
-            else:
-                start_date = local_today - timedelta(days=self._backfill_days)
-                if statistic_id not in self._backfill_logged:
+            if last_start_ts is None:
+                initial_days = min(self._backfill_days, INITIAL_SYNC_DAYS)
+                start_date = local_today - timedelta(days=initial_days)
+                if (
+                    self._backfill_days <= INITIAL_SYNC_DAYS
+                    and statistic_id not in self._backfill_completed
+                    and statistic_id not in self._backfill_logged
+                ):
                     _LOGGER.info(
                         "Backfilling %s days of Greenely statistics for %s (%s -> %s)",
-                        self._backfill_days,
+                        initial_days,
                         statistic_id,
                         start_date,
                         end_date,
                     )
                     self._backfill_logged.add(statistic_id)
-        else:
-            last_local_date = datetime.fromtimestamp(last_start_ts, tz=local_tz).date()
-            reconcile_local_date = (
-                min(last_local_date, local_today)
-                - timedelta(days=RECONCILE_LOOKBACK_DAYS)
+            else:
+                last_local_date = datetime.fromtimestamp(
+                    last_start_ts, tz=local_tz
+                ).date()
+                reconcile_local_date = min(last_local_date, local_today) - timedelta(
+                    days=RECONCILE_LOOKBACK_DAYS
+                )
+                reconcile_start_utc = datetime(
+                    reconcile_local_date.year,
+                    reconcile_local_date.month,
+                    reconcile_local_date.day,
+                    tzinfo=local_tz,
+                ).astimezone(UTC)
+                existing_period = await get_instance(self.hass).async_add_executor_job(
+                    statistics_during_period,
+                    self.hass,
+                    reconcile_start_utc - timedelta(days=1),
+                    None,
+                    {statistic_id},
+                    "hour",
+                    None,
+                    {"sum"},
+                )
+                window_sums = select_reconcile_window(
+                    extract_hourly_sums(existing_period, statistic_id),
+                    int(reconcile_start_utc.timestamp()),
+                )
+                can_reconcile = bool(window_sums) and window_sums[-1][0] >= last_start_ts
+                has_gap = can_reconcile and has_hourly_gap(window_sums)
+
+                next_expected_utc = datetime.fromtimestamp(
+                    last_start_ts, tz=UTC
+                ) + timedelta(hours=1)
+                if next_expected_utc >= current_hour_utc and not has_gap:
+                    _LOGGER.debug(
+                        "Greenely statistics for %s are already up to date through %s",
+                        statistic_id,
+                        current_hour_utc - timedelta(hours=1),
+                    )
+                    return None, last_start_ts
+
+                if can_reconcile:
+                    start_date = datetime.fromtimestamp(
+                        window_sums[0][0], tz=local_tz
+                    ).date()
+                else:
+                    start_date = last_local_date - timedelta(days=1)
+
+            entries = await self._async_fetch_chunked_hourly(
+                fetch_fn=fetch_fn,
+                start_date=start_date,
+                end_date=end_date,
+                value_key=value_key,
+                local_tz=local_tz,
+                scale_divisor=scale_divisor,
+                allow_negative=allow_negative,
             )
-            reconcile_start_utc = datetime(
-                reconcile_local_date.year,
-                reconcile_local_date.month,
-                reconcile_local_date.day,
-                tzinfo=local_tz,
-            ).astimezone(UTC)
+
+            if can_reconcile:
+                stats = build_reconciled_statistic_data(
+                    entries, window_sums, max_start_utc=current_hour_utc
+                )
+            else:
+                stats = build_statistic_data(
+                    entries, last_start_ts, last_sum, max_start_utc=current_hour_utc
+                )
+
+            latest_stored_ts = last_start_ts
+            if stats:
+                async_add_external_statistics(self.hass, metadata, stats)
+                latest_sum = float(stats[-1].get("sum") or 0.0)
+                _LOGGER.debug(
+                    "Imported %s hourly statistics entries for %s (latest sum: %.3f %s)",
+                    len(stats),
+                    statistic_id,
+                    latest_sum,
+                    metadata.get("unit_of_measurement", ""),
+                )
+                written_latest_ts = int(stats[-1]["start"].timestamp())
+                if last_start_ts is None:
+                    self._pending_initial_import[statistic_id] = (
+                        written_latest_ts,
+                        time.monotonic(),
+                    )
+                    self._initial_written_rows[statistic_id] = [
+                        (int(row["start"].timestamp()), float(row.get("sum") or 0.0))
+                        for row in stats
+                    ]
+                latest_stored_ts = (
+                    max(last_start_ts, written_latest_ts)
+                    if last_start_ts is not None
+                    else written_latest_ts
+                )
+            else:
+                _LOGGER.debug(
+                    "No new finalized hourly entries found for %s", statistic_id
+                )
+
+            if last_start_ts is None:
+                if self._backfill_days > INITIAL_SYNC_DAYS:
+                    if (
+                        statistic_id not in self._backfill_completed
+                        and statistic_id not in self._backfill_scheduled
+                    ):
+                        self._schedule_background_backfill(
+                            metadata=metadata,
+                            fetch_fn=fetch_fn,
+                            value_key=value_key,
+                            historical_start=local_today
+                            - timedelta(days=self._backfill_days),
+                            recent_start=start_date,
+                            local_tz=local_tz,
+                            scale_divisor=scale_divisor,
+                            allow_negative=allow_negative,
+                        )
+                elif not stats:
+                    self._backfill_completed.add(statistic_id)
+
+            return entries, latest_stored_ts
+
+    def _schedule_background_backfill(
+        self,
+        *,
+        metadata: StatisticMetaData,
+        fetch_fn: Callable[
+            [date, date], Awaitable[dict[str, Any] | list[dict[str, Any]] | None]
+        ],
+        value_key: str,
+        historical_start: date,
+        recent_start: date,
+        local_tz: tzinfo,
+        scale_divisor: float,
+        allow_negative: bool,
+    ) -> None:
+        """Schedule a background task to import older historical statistics."""
+        statistic_id = metadata["statistic_id"]
+        self._backfill_scheduled.add(statistic_id)
+        coro = self._async_run_background_backfill(
+            metadata=metadata,
+            fetch_fn=fetch_fn,
+            value_key=value_key,
+            historical_start=historical_start,
+            recent_start=recent_start,
+            local_tz=local_tz,
+            scale_divisor=scale_divisor,
+            allow_negative=allow_negative,
+        )
+        if self.config_entry is not None and hasattr(
+            self.config_entry, "async_create_background_task"
+        ):
+            task: asyncio.Task[None] = self.config_entry.async_create_background_task(
+                self.hass,
+                coro,
+                f"{self.name}_backfill_{value_key}",
+            )
+        else:
+            task = self.hass.async_create_task(coro)
+        self._backfill_tasks.add(task)
+        task.add_done_callback(self._backfill_tasks.discard)
+
+    async def _async_run_background_backfill(
+        self,
+        *,
+        metadata: StatisticMetaData,
+        fetch_fn: Callable[
+            [date, date], Awaitable[dict[str, Any] | list[dict[str, Any]] | None]
+        ],
+        value_key: str,
+        historical_start: date,
+        recent_start: date,
+        local_tz: tzinfo,
+        scale_divisor: float,
+        allow_negative: bool,
+    ) -> None:
+        """Fetch and import older historical statistics without blocking startup."""
+        statistic_id = metadata["statistic_id"]
+        _LOGGER.info(
+            "Backfilling %s days of historical Greenely statistics for %s (%s -> %s) in background",
+            self._backfill_days,
+            statistic_id,
+            historical_start,
+            recent_start,
+        )
+        try:
+            historical_entries = await self._async_fetch_chunked_hourly(
+                fetch_fn=fetch_fn,
+                start_date=historical_start,
+                end_date=recent_start,
+                value_key=value_key,
+                local_tz=local_tz,
+                scale_divisor=scale_divisor,
+                allow_negative=allow_negative,
+                yield_between_chunks=True,
+            )
+        except GreenelyAuthError as err:
+            _LOGGER.warning(
+                "Stopping background Greenely statistics backfill for %s due to authentication error: %s",
+                statistic_id,
+                err,
+            )
+            return
+        except (GreenelyConnectionError, UpdateFailed) as err:
+            _LOGGER.warning(
+                "Background Greenely statistics backfill for %s failed: %s",
+                statistic_id,
+                err,
+            )
+            self._backfill_scheduled.discard(statistic_id)
+            return
+
+        recent_start_utc = datetime(
+            recent_start.year,
+            recent_start.month,
+            recent_start.day,
+            tzinfo=local_tz,
+        ).astimezone(UTC)
+
+        async with self._stats_lock:
+            current_hour_utc = dt_util.now(local_tz).astimezone(UTC).replace(
+                minute=0, second=0, microsecond=0
+            )
             existing_period = await get_instance(self.hass).async_add_executor_job(
                 statistics_during_period,
                 self.hass,
-                reconcile_start_utc - timedelta(days=1),
+                recent_start_utc - timedelta(days=1),
                 None,
                 {statistic_id},
                 "hour",
                 None,
                 {"sum"},
             )
-            window_sums = select_reconcile_window(
-                extract_hourly_sums(existing_period, statistic_id),
-                int(reconcile_start_utc.timestamp()),
-            )
-            can_reconcile = bool(window_sums) and window_sums[-1][0] >= last_start_ts
-            has_gap = can_reconcile and has_hourly_gap(window_sums)
+            existing_rows = extract_hourly_sums(existing_period, statistic_id)
+            if not existing_rows:
+                existing_rows = self._initial_written_rows.get(statistic_id, [])
 
-            next_expected_utc = datetime.fromtimestamp(
-                last_start_ts, tz=UTC
-            ) + timedelta(hours=1)
-            if next_expected_utc >= current_hour_utc and not has_gap:
-                _LOGGER.debug(
-                    "Greenely statistics for %s are already up to date through %s",
+            shifted_stats = build_backfill_shifted_statistic_data(
+                historical_entries,
+                existing_rows,
+                max_start_utc=current_hour_utc,
+            )
+            if shifted_stats:
+                async_add_external_statistics(self.hass, metadata, shifted_stats)
+                if not existing_rows:
+                    written_latest_ts = int(shifted_stats[-1]["start"].timestamp())
+                    self._pending_initial_import[statistic_id] = (
+                        written_latest_ts,
+                        time.monotonic(),
+                    )
+                _LOGGER.info(
+                    "Completed background backfill of %s historical statistics entries for %s",
+                    len(shifted_stats),
                     statistic_id,
-                    current_hour_utc - timedelta(hours=1),
                 )
-                return None, last_start_ts
-
-            if can_reconcile:
-                start_date = datetime.fromtimestamp(
-                    window_sums[0][0], tz=local_tz
-                ).date()
-            else:
-                start_date = last_local_date - timedelta(days=1)
-
-        entries = await self._async_fetch_chunked_hourly(
-            fetch_fn=fetch_fn,
-            start_date=start_date,
-            end_date=end_date,
-            value_key=value_key,
-            local_tz=local_tz,
-            scale_divisor=scale_divisor,
-            allow_negative=allow_negative,
-        )
-
-        if can_reconcile:
-            stats = build_reconciled_statistic_data(
-                entries, window_sums, max_start_utc=current_hour_utc
-            )
-        else:
-            stats = build_statistic_data(
-                entries, last_start_ts, last_sum, max_start_utc=current_hour_utc
-            )
-        if not stats:
-            if last_start_ts is None:
-                self._backfill_completed.add(statistic_id)
-            _LOGGER.debug("No new finalized hourly entries found for %s", statistic_id)
-            return entries, last_start_ts
-
-        async_add_external_statistics(self.hass, metadata, stats)
-        _LOGGER.debug(
-            "Imported %s hourly statistics entries for %s (latest sum: %.3f %s)",
-            len(stats),
-            statistic_id,
-            stats[-1]["sum"],
-            metadata.get("unit_of_measurement", ""),
-        )
-        written_latest_ts = int(stats[-1]["start"].timestamp())
-        if last_start_ts is None:
-            self._pending_initial_import[statistic_id] = written_latest_ts
-        latest_stored_ts = (
-            max(last_start_ts, written_latest_ts)
-            if last_start_ts is not None
-            else written_latest_ts
-        )
-        return entries, latest_stored_ts
+            self._backfill_completed.add(statistic_id)
+            self._initial_written_rows.pop(statistic_id, None)
 
     async def _async_fetch_chunked_hourly(
         self,
@@ -751,6 +964,8 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         local_tz: tzinfo,
         scale_divisor: float = ENERGY_SCALE_DIVISOR,
         allow_negative: bool = False,
+        *,
+        yield_between_chunks: bool = False,
     ) -> list[tuple[datetime, float]]:
         """Fetch hourly data in bounded date chunks and merge chronologically."""
         merged: dict[datetime, float] = {}
@@ -777,5 +992,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
             ):
                 merged[dt_utc] = val
             chunk_start = chunk_end
+            if yield_between_chunks and chunk_start < end_date:
+                await asyncio.sleep(0)
 
         return sorted(merged.items(), key=lambda pair: pair[0])

@@ -15,6 +15,7 @@ except ModuleNotFoundError:
 
 install_ha_stubs()
 
+from homeassistant.config_entries import OptionsFlowWithReload
 from homeassistant.core import HomeAssistant
 from homeassistant.data_entry_flow import AbortFlow
 from homeassistant.helpers import selector
@@ -92,6 +93,7 @@ class TestConfigFlow(unittest.TestCase):
         self.assertEqual(api_cls.call_args.args[:2], ("user@example.com", "secret"))
         self.assertIs(api_cls.call_args.args[2], flow.hass._httpx_client)
         self.assertEqual(api_cls.call_args.kwargs["language"], "sv-SE")
+        self.assertEqual(api_cls.call_args.kwargs["version"], "1.3.5")
         fake_api.async_ensure_auth.assert_awaited_once_with()
         fake_api.async_get_facility_ids.assert_awaited_once_with()
 
@@ -141,15 +143,19 @@ class TestConfigFlow(unittest.TestCase):
         # When no facility is marked primary, the first valid facility is pre-selected
         non_primary_flow = cf_mod.GreenelyConfigFlow()
         non_primary_flow.hass = HomeAssistant()
+        non_primary_flow.hass._integration_version = None
         non_primary_api = _make_fake_api(
             facilities=[{"id": 300, "is_primary": False}, {"id": 400}]
         )
-        with patch.object(cf_mod, "GreenelyApi", return_value=non_primary_api):
+        with patch.object(
+            cf_mod, "GreenelyApi", return_value=non_primary_api
+        ) as np_api_cls:
             non_primary_step2 = asyncio.run(
                 non_primary_flow.async_step_user(
                     {"email": "user@example.com", "password": "secret"}
                 )
             )
+        self.assertIsNone(np_api_cls.call_args.kwargs["version"])
         (np_marker, _), = non_primary_step2["data_schema"].items()
         self.assertEqual(np_marker.default, "300")
 
@@ -197,6 +203,51 @@ class TestConfigFlow(unittest.TestCase):
             asyncio.run(multi_flow.async_step_facility({"facility_id": "200"}))
         self.assertEqual(exc_info.exception.reason, "already_configured")
 
+        # 4. Legacy entries without unique_id whose facility_id is in data/options are filtered
+        legacy_flow = cf_mod.GreenelyConfigFlow()
+        legacy_flow.hass = HomeAssistant()
+        legacy_flow.hass.config_entries._entries["legacy_data"] = types.SimpleNamespace(
+            domain="greenely_energy",
+            data={"facility_id": 100},
+            options={},
+            unique_id=None,
+        )
+        legacy_flow.hass.config_entries._entries["legacy_opt"] = types.SimpleNamespace(
+            domain="greenely_energy",
+            data={},
+            options={"facility_id": " 200 "},
+            unique_id=None,
+        )
+        legacy_flow.hass.config_entries._entries["legacy_none"] = types.SimpleNamespace(
+            domain="greenely_energy",
+            data={},
+            options={},
+            unique_id=None,
+        )
+        legacy_api = _make_fake_api(
+            facilities=[
+                {"id": 100, "street": "Data Legacy", "is_primary": True},
+                {"id": 200, "street": "Options Legacy", "is_primary": False},
+                {"id": 300, "street": "Unconfigured", "is_primary": False},
+            ]
+        )
+        with patch.object(cf_mod, "GreenelyApi", return_value=legacy_api):
+            legacy_step2 = asyncio.run(
+                legacy_flow.async_step_user(
+                    {"email": "user@example.com", "password": "secret"}
+                )
+            )
+        self.assertEqual(legacy_step2["step_id"], "facility")
+        (leg_marker, leg_sel), = legacy_step2["data_schema"].items()
+        self.assertEqual(leg_marker.default, "300")
+        self.assertEqual([opt["value"] for opt in leg_sel.config.options], ["300"])
+
+        # 5. Direct call with hass=None still works without crashing
+        no_hass_flow = cf_mod.GreenelyConfigFlow()
+        no_hass_flow._facilities = [{"id": 500, "street": "Detached"}]
+        no_hass_step = asyncio.run(no_hass_flow.async_step_facility())
+        self.assertEqual(no_hass_step["step_id"], "facility")
+
     def test_step_user_errors_and_recovery(self) -> None:
         flow = cf_mod.GreenelyConfigFlow()
         flow.hass = HomeAssistant()
@@ -232,12 +283,17 @@ class TestConfigFlow(unittest.TestCase):
 
     def test_format_facility_label_and_entry_title_fallbacks(self) -> None:
         self.assertEqual(cf_mod.format_facility_label({"id": 42}), "42")
+        self.assertEqual(cf_mod.format_facility_label({"id": " 42 "}), "42")
         self.assertEqual(
             cf_mod.format_facility_label({"id": 42, "is_primary": True}),
             "42 ★",
         )
         self.assertEqual(
             cf_mod.format_entry_title({"id": 42}),
+            "Greenely Energy Facility 42",
+        )
+        self.assertEqual(
+            cf_mod.format_entry_title({"id": " 42 "}),
             "Greenely Energy Facility 42",
         )
 
@@ -329,6 +385,50 @@ class TestConfigFlow(unittest.TestCase):
             )
         self.assertEqual(no_fac_res["reason"], "reauth_successful")
 
+        # Legacy entry with facility_id only in entry.options backfills facility_timezone
+        legacy_opt_entry = types.SimpleNamespace(
+            data={"email": "old@b.se", "password": "old"},
+            options={"facility_id": 300},
+            unique_id=None,
+        )
+        legacy_opt_flow = cf_mod.GreenelyConfigFlow()
+        legacy_opt_flow.hass = HomeAssistant()
+        legacy_opt_flow._reauth_entry = legacy_opt_entry
+        tz_api = _make_fake_api(
+            facilities=[{"id": 300, "timezone": "  Europe/Stockholm  "}]
+        )
+        with patch.object(cf_mod, "GreenelyApi", return_value=tz_api):
+            tz_res = asyncio.run(
+                legacy_opt_flow.async_step_reauth_confirm(
+                    {"email": "legacy@b.se", "password": "pw"}
+                )
+            )
+        self.assertEqual(tz_res["reason"], "reauth_successful")
+        self.assertEqual(legacy_opt_entry.data["facility_timezone"], "Europe/Stockholm")
+
+        # Existing facility_timezone in entry.data is preserved, not overwritten
+        existing_tz_entry = types.SimpleNamespace(
+            data={
+                "email": "old@b.se",
+                "password": "old",
+                "facility_id": 300,
+                "facility_timezone": "Europe/Helsinki",
+            },
+            options={},
+            unique_id="300",
+        )
+        existing_tz_flow = cf_mod.GreenelyConfigFlow()
+        existing_tz_flow.hass = HomeAssistant()
+        existing_tz_flow._reauth_entry = existing_tz_entry
+        with patch.object(cf_mod, "GreenelyApi", return_value=tz_api):
+            keep_tz_res = asyncio.run(
+                existing_tz_flow.async_step_reauth_confirm(
+                    {"email": "keep@b.se", "password": "pw"}
+                )
+            )
+        self.assertEqual(keep_tz_res["reason"], "reauth_successful")
+        self.assertEqual(existing_tz_entry.data["facility_timezone"], "Europe/Helsinki")
+
     def test_reconfigure_flow_errors_wrong_account_and_success(self) -> None:
         entry = types.SimpleNamespace(
             data={"email": "old@b.se", "password": "old", "facility_id": 200},
@@ -349,20 +449,26 @@ class TestConfigFlow(unittest.TestCase):
             {"email": "old@b.se", "facility_id": "200"},
         )
 
-        # Auth error re-renders reconfigure form
-        err_api = _make_fake_api(auth_effect=api_mod.GreenelyAuthError("bad"))
-        with patch.object(cf_mod, "GreenelyApi", return_value=err_api):
-            err_res = asyncio.run(
-                flow.async_step_reconfigure(
-                    {"email": "  updated@b.se ", "password": "bad"}
+        # Auth, connection, no_facilities, and unknown errors re-render reconfigure form
+        for auth_effect, facilities, expected_error in (
+            (api_mod.GreenelyAuthError("bad"), [], "invalid_auth"),
+            (api_mod.GreenelyConnectionError("offline"), [], "cannot_connect"),
+            (None, [], "no_facilities"),
+            (RuntimeError("boom"), [], "unknown"),
+        ):
+            err_api = _make_fake_api(auth_effect=auth_effect, facilities=facilities)
+            with patch.object(cf_mod, "GreenelyApi", return_value=err_api):
+                err_res = asyncio.run(
+                    flow.async_step_reconfigure(
+                        {"email": "  updated@b.se ", "password": "bad"}
+                    )
                 )
+            self.assertEqual(err_res["type"], "form")
+            self.assertEqual(err_res["step_id"], "reconfigure")
+            self.assertEqual(err_res["errors"], {"base": expected_error})
+            self.assertEqual(
+                _suggested_values(err_res["data_schema"])["email"], "updated@b.se"
             )
-        self.assertEqual(err_res["type"], "form")
-        self.assertEqual(err_res["step_id"], "reconfigure")
-        self.assertEqual(err_res["errors"], {"base": "invalid_auth"})
-        self.assertEqual(
-            _suggested_values(err_res["data_schema"])["email"], "updated@b.se"
-        )
 
         # Wrong account aborts with wrong_account
         wrong_api = _make_fake_api(facilities=[{"id": 999}])
@@ -390,20 +496,24 @@ class TestConfigFlow(unittest.TestCase):
         self.assertEqual(entry.data["facility_id"], 200)
 
     def test_options_flow_selectors_and_clean_options(self) -> None:
+        self.assertTrue(issubclass(cf_mod.GreenelyOptionsFlow, OptionsFlowWithReload))
+
         modern_entry = types.SimpleNamespace(
             data={"email": "a@b.se", "password": "pw", "facility_id": 777},
             options={"prices": True},
         )
         opt_flow = cf_mod.GreenelyConfigFlow.async_get_options_flow(modern_entry)
+        self.assertIsInstance(opt_flow, OptionsFlowWithReload)
         opt_flow.config_entry = modern_entry
 
         form = asyncio.run(opt_flow.async_step_init())
         self.assertEqual(form["type"], "form")
         self.assertEqual(form["step_id"], "init")
+        self.assertEqual(form["errors"], {})
         fields = {m.schema: val for m, val in form["data_schema"].items()}
-        defaults = {m.schema: m.default for m in form["data_schema"]}
+        suggested = _suggested_values(form["data_schema"])
         self.assertEqual(
-            defaults,
+            suggested,
             {
                 "energy_statistics": True,
                 "statistics_backfill_days": 365,
@@ -420,6 +530,29 @@ class TestConfigFlow(unittest.TestCase):
         self.assertEqual(fields["statistics_backfill_days"].config.step, 1)
         self.assertEqual(fields["statistics_backfill_days"].config.mode, "box")
 
+        # Disabling both features is rejected with no_features_enabled and preserves input
+        invalid_res = asyncio.run(
+            opt_flow.async_step_init(
+                {
+                    "energy_statistics": False,
+                    "statistics_backfill_days": 120,
+                    "prices": False,
+                }
+            )
+        )
+        self.assertEqual(invalid_res["type"], "form")
+        self.assertEqual(invalid_res["step_id"], "init")
+        self.assertEqual(invalid_res["errors"], {"base": "no_features_enabled"})
+        self.assertEqual(
+            _suggested_values(invalid_res["data_schema"]),
+            {
+                "energy_statistics": False,
+                "statistics_backfill_days": 120,
+                "prices": False,
+            },
+        )
+
+        # Re-submitting with at least one feature enabled succeeds
         res = asyncio.run(
             opt_flow.async_step_init(
                 {
@@ -438,11 +571,13 @@ class TestConfigFlow(unittest.TestCase):
 
         minimal_res = asyncio.run(
             opt_flow.async_step_init(
-                {"energy_statistics": False, "prices": False}
+                {"energy_statistics": False, "prices": True}
             )
         )
+        self.assertEqual(minimal_res["type"], "create_entry")
         self.assertNotIn("statistics_backfill_days", minimal_res["data"])
         self.assertFalse(minimal_res["data"]["energy_statistics"])
+        self.assertTrue(minimal_res["data"]["prices"])
 
         legacy_entry = types.SimpleNamespace(
             data={"email": "a@b.se", "password": "pw"},
@@ -460,6 +595,20 @@ class TestConfigFlow(unittest.TestCase):
             )
         )
         self.assertEqual(legacy_res["data"]["facility_id"], 777)
+
+        # Entry without facility_id in either data or options does not inject facility_id
+        no_fid_entry = types.SimpleNamespace(
+            data={"email": "a@b.se", "password": "pw"},
+            options={},
+        )
+        no_fid_flow = cf_mod.GreenelyConfigFlow.async_get_options_flow(no_fid_entry)
+        no_fid_flow.config_entry = no_fid_entry
+        no_fid_res = asyncio.run(
+            no_fid_flow.async_step_init(
+                {"energy_statistics": True, "prices": True}
+            )
+        )
+        self.assertNotIn("facility_id", no_fid_res["data"])
 
     def test_config_flow_stability_edge_cases(self) -> None:
         flow = cf_mod.GreenelyConfigFlow()
@@ -532,8 +681,7 @@ class TestConfigFlow(unittest.TestCase):
         opt_flow = cf_mod.GreenelyConfigFlow.async_get_options_flow(legacy_prices_entry)
         opt_flow.config_entry = legacy_prices_entry
         form = asyncio.run(opt_flow.async_step_init())
-        defaults = {m.schema: m.default for m in form["data_schema"]}
-        self.assertFalse(defaults["prices"])
+        self.assertFalse(_suggested_values(form["data_schema"])["prices"])
 
     def test_step_facility_persists_valid_facility_timezone(self) -> None:
         flow = cf_mod.GreenelyConfigFlow()

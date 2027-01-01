@@ -210,6 +210,23 @@ def install_ha_stubs() -> None:
         def __class_getitem__(cls, _item):
             return cls
 
+        def async_create_background_task(
+            self, hass, target, name: str, eager_start: bool = False
+        ):
+            try:
+                loop = asyncio.get_running_loop()
+                task = loop.create_task(target, name=name)
+            except RuntimeError:
+                target.close()
+                return None
+            bg_tasks = getattr(self, "_background_tasks", None)
+            if bg_tasks is None:
+                bg_tasks = set()
+                self._background_tasks = bg_tasks
+            bg_tasks.add(task)
+            task.add_done_callback(bg_tasks.discard)
+            return task
+
     class ConfigFlow:
         def __init_subclass__(cls, *, domain=None, **kwargs):
             super().__init_subclass__(**kwargs)
@@ -302,6 +319,24 @@ def install_ha_stubs() -> None:
     class OptionsFlow:
         config_entry = None
 
+        def add_suggested_values_to_schema(self, data_schema, suggested_values):
+            if not suggested_values:
+                return data_schema
+            vol_mod = sys.modules["voluptuous"]
+            updated = {}
+            for marker, validator in data_schema.items():
+                key = getattr(marker, "schema", marker)
+                if key in suggested_values and suggested_values[key] is not None:
+                    new_marker = vol_mod.Required(
+                        key,
+                        default=getattr(marker, "default", None),
+                        description={"suggested_value": suggested_values[key]},
+                    )
+                    updated[new_marker] = validator
+                else:
+                    updated[marker] = validator
+            return updated
+
         def async_show_form(self, *, step_id, data_schema, errors=None):
             return {
                 "type": "form",
@@ -313,12 +348,26 @@ def install_ha_stubs() -> None:
         def async_create_entry(self, *, data, title=""):
             return {"type": "create_entry", "title": title, "data": data}
 
+    class OptionsFlowWithReload(OptionsFlow):
+        pass
+
     ce_mod.ConfigEntry = ConfigEntry  # type: ignore[attr-defined]
     ce_mod.ConfigEntryState = ConfigEntryState  # type: ignore[attr-defined]
     ce_mod.ConfigFlow = ConfigFlow  # type: ignore[attr-defined]
     ce_mod.ConfigFlowResult = dict  # type: ignore[attr-defined]
     ce_mod.OptionsFlow = OptionsFlow  # type: ignore[attr-defined]
+    ce_mod.OptionsFlowWithReload = OptionsFlowWithReload  # type: ignore[attr-defined]
     sys.modules["homeassistant.config_entries"] = ce_mod
+
+    # homeassistant.loader
+    loader_mod = types.ModuleType("homeassistant.loader")
+
+    async def _async_get_integration(hass, domain: str):
+        version = getattr(hass, "_integration_version", "1.3.5")
+        return types.SimpleNamespace(domain=domain, version=version)
+
+    loader_mod.async_get_integration = _async_get_integration  # type: ignore[attr-defined]
+    sys.modules["homeassistant.loader"] = loader_mod
 
     # homeassistant.exceptions
     exc_mod = types.ModuleType("homeassistant.exceptions")

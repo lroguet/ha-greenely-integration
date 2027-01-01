@@ -168,6 +168,9 @@
         "invalid_resolution": {
             "message": "Unsupported price resolution {resolution}. Choose hourly or quarter_hourly."
         },
+        "no_loaded_entries": {
+            "message": "No loaded Greenely Energy config entries are available."
+        },
         "prices_disabled": {
             "message": "Spot price tracking is disabled for this Greenely Energy config entry."
         },
@@ -179,6 +182,9 @@
         }
     },
     "options": {
+        "error": {
+            "no_features_enabled": "At least one feature (Energy Dashboard statistics or Spot prices) must remain enabled."
+        },
         "step": {
             "init": {
                 "data": {
@@ -191,6 +197,7 @@
                     "prices": "Enable hourly and quarter-hourly spot price sensors, price level sensors, and the get_prices action.",
                     "statistics_backfill_days": "Number of days of hourly history to import on first setup (1–3650)."
                 },
+                "description": "Choose which Greenely features to enable. Backfill days only apply on the initial statistics import; disabling a feature removes its entities on reload.",
                 "title": "Greenely Energy Options"
             }
         }

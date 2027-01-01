@@ -4,17 +4,17 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, TypeGuard
 
-import voluptuous as vol
-
 from homeassistant.config_entries import ConfigEntryState
 from homeassistant.core import (
     HomeAssistant,
     ServiceCall,
     ServiceResponse,
     SupportsResponse,
+    callback,
 )
 from homeassistant.exceptions import HomeAssistantError, ServiceValidationError
 from homeassistant.util import dt as dt_util
+import voluptuous as vol
 
 from .const import DEFAULT_CURRENCY, DOMAIN
 from .prices import collect_price_slots
@@ -45,10 +45,19 @@ VALID_DAYS: tuple[str, ...] = (*DAY_SEQUENCE, DAY_ALL)
 GET_PRICES_SCHEMA = vol.Schema(
     {
         vol.Optional(ATTR_CONFIG_ENTRY): vol.Any(None, str),
-        vol.Optional(ATTR_RESOLUTION, default=RESOLUTION_HOURLY): str,
-        vol.Optional(ATTR_DAY, default=DAY_ALL): str,
+        vol.Optional(ATTR_RESOLUTION, default=RESOLUTION_HOURLY): vol.Any(None, str),
+        vol.Optional(ATTR_DAY, default=DAY_ALL): vol.Any(None, str),
     }
 )
+
+
+def _normalize_option(value: Any, default: str) -> str:
+    """Normalize an optional service argument, applying default when None."""
+    if value is None:
+        return default
+    if isinstance(value, str):
+        return value.strip()
+    return str(value)
 
 
 def _is_loaded_greenely_entry(entry: Any) -> TypeGuard[GreenelyConfigEntry]:
@@ -84,7 +93,7 @@ def _resolve_entry(
     if not loaded_entries:
         raise HomeAssistantError(
             translation_domain=DOMAIN,
-            translation_key="prices_unavailable",
+            translation_key="no_loaded_entries",
         )
     price_entries = [
         entry
@@ -92,7 +101,7 @@ def _resolve_entry(
         if entry.runtime_data.prices_coordinator is not None
     ]
     if not price_entries:
-        raise HomeAssistantError(
+        raise ServiceValidationError(
             translation_domain=DOMAIN,
             translation_key="prices_disabled",
         )
@@ -104,32 +113,35 @@ def _resolve_entry(
     return price_entries[0]
 
 
+@callback
 def async_setup_services(hass: HomeAssistant) -> None:
     """Register Greenely Energy service actions."""
     if hass.services.has_service(DOMAIN, SERVICE_GET_PRICES):
         return
 
     async def _async_handle_get_prices(call: ServiceCall) -> ServiceResponse:
-        resolution = call.data.get(ATTR_RESOLUTION, RESOLUTION_HOURLY)
+        resolution = _normalize_option(
+            call.data.get(ATTR_RESOLUTION), RESOLUTION_HOURLY
+        )
         if resolution not in VALID_RESOLUTIONS:
             raise ServiceValidationError(
                 translation_domain=DOMAIN,
                 translation_key="invalid_resolution",
-                translation_placeholders={"resolution": str(resolution)},
+                translation_placeholders={"resolution": resolution},
             )
 
-        day = call.data.get(ATTR_DAY, DAY_ALL)
+        day = _normalize_option(call.data.get(ATTR_DAY), DAY_ALL)
         if day not in VALID_DAYS:
             raise ServiceValidationError(
                 translation_domain=DOMAIN,
                 translation_key="invalid_day",
-                translation_placeholders={"day": str(day)},
+                translation_placeholders={"day": day},
             )
 
         entry = _resolve_entry(hass, call.data.get(ATTR_CONFIG_ENTRY))
         coordinator = entry.runtime_data.prices_coordinator
         if coordinator is None:
-            raise HomeAssistantError(
+            raise ServiceValidationError(
                 translation_domain=DOMAIN,
                 translation_key="prices_disabled",
             )
