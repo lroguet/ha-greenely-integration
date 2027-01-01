@@ -5,11 +5,27 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
-## [1.3.6-beta.1] - 2026-12-31
+## [1.3.6-beta.1] - 2027-01-01
+
+### Added
+- **Fast 7-day initial sync + background historical backfill**: First setup now imports the most recent 7 days synchronously so setup finishes quickly and `Yesterday usage` is immediately available, then automatically backfills older hourly history (`>7` days, up to 3,650 days) in a cancellable background task while shifting cumulative Long-Term Statistics sums seamlessly with zero Energy Dashboard spikes.
+- **Platinum-grade typing & CI enforcement**: Added `py.typed`, fixed all `mypy --strict` issues across the integration, expanded Ruff linting (`I`, `ASYNC`, `DTZ`, `SIM`, `C4`, `RUF`), and added `mypy`, `ruff`, and `pyyaml` checks to both `tests.yaml` and `release.yaml` workflows.
+- Added `no_features_enabled` validation in Options Flow (requiring at least one of **Energy Dashboard statistics** or **Spot prices** to stay enabled), `no_loaded_entries` error handling for `greenely_energy.get_prices`, and an options dialog description across English (`en`), Swedish (`sv`), and Finnish (`fi`).
 
 ### Changed
-- Added a callout in `README.md` inviting solar panel / grid export users to share redacted diagnostics via [#5](https://github.com/lroguet/ha-greenely-integration/issues/5).
-- Wrapped GitHub-only `README.md` sections (badges, solar callout, and installation steps) with `ha-marketplace:exclude-start` / `ha-marketplace:exclude-end` markers for a leaner overview in Home Assistant 2026.12+ Marketplace.
+- **Eliminated blocking import-time I/O (`async-dependency`)**: Removed import-time `manifest.json` file reading from `api.py` and injected the integration version asynchronously via `async_get_integration(hass, DOMAIN)`.
+- Migrated `GreenelyOptionsFlow` to `OptionsFlowWithReload` with `add_suggested_values_to_schema` and removed `entry.add_update_listener`, eliminating redundant double reloads during reauthentication and reconfiguration.
+- Added `"price_ratio"` and `"reference_average"` to `_unrecorded_attributes` on price-level sensors to eliminate unnecessary Recorder database churn.
+- Expanded `diagnostics.py` redaction (`TO_REDACT`) for defense-in-depth and included `quarter_hourly_current_price`, `quarter_hourly_price_level`, and `background_backfill_active` in coordinator diagnostics summaries.
+- Decorated `async_setup_services` with `@callback`, raised `ServiceValidationError` for `prices_disabled`, normalized `None`/whitespace inputs in `greenely_energy.get_prices`, and removed the redundant default `yesterday_usage` icon override from `icons.json`.
+- Persisted resolved `facility_id` (and `unique_id`) on legacy config entries while deduplicating `/v1/facilities/` lookups on setup, backfilled missing `facility_timezone` during reauth/reconfigure, and deduplicated legacy entries in facility selection.
+- Added a callout in `README.md` inviting solar panel / grid export users to share redacted diagnostics via [#5](https://github.com/lroguet/ha-greenely-integration/issues/5), wrapped GitHub-only `README.md` sections with `ha-marketplace:exclude` markers, documented the `get_prices` response schema inline, fixed the v1.3.5 `HTTP 401` retry doc regression, updated sensor/data-update/troubleshooting docs, and added Keep a Changelog comparison links.
+
+### Fixed
+- Fixed a concurrent HTTP `401` JWT refresh race that could send an empty `Authorization` header after a failed refresh, and propagated persistent post-refresh `401` responses as `GreenelyAuthError`.
+- Stopped swallowing `GET` transport, HTTP `429`, and `5xx` errors to `None`; added bounded retries honoring `Retry-After` headers and raised `GreenelyConnectionError` on exhaustion.
+- Added HTTP `400`/`422` fallback without `operation=sum` to `async_get_monthly_cost` (matching `async_get_hourly_cost`) and replaced host-local `date.today()` fallbacks with `dt_util.now().date()`.
+- Fixed midnight schedule rollover emitting a transient `unknown` → `unavailable` state flicker, guarded `_handle_price_boundary` while unavailable, switched quarter-boundary detection to DST-exact epoch buckets, added a 10-minute expiry guard to `_pending_initial_import`, and added `math.isfinite` validation to `extract_hourly_sums`.
 
 ## [1.3.5] - 2026-12-31
 
