@@ -195,9 +195,9 @@
                 "data_description": {
                     "energy_statistics": "Import hourly consumption and cost into Home Assistant Long-Term Statistics and enable the yesterday usage sensor.",
                     "prices": "Enable hourly and quarter-hourly spot price sensors, price level sensors, and the get_prices action.",
-                    "statistics_backfill_days": "Number of days of hourly history to import on first setup (1–3650)."
+                    "statistics_backfill_days": "Number of days of hourly history to import (1–3650). Increasing this value backfills older available history in the background; decreasing it keeps already-imported data."
                 },
-                "description": "Choose which Greenely features to enable. Backfill days only apply on the initial statistics import; disabling a feature removes its entities on reload.",
+                "description": "Choose which Greenely features to enable. Increasing backfill days imports older history in the background; disabling a feature removes its entities on reload.",
                 "title": "Greenely Energy Options"
             }
         }

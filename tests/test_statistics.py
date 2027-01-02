@@ -740,11 +740,16 @@ class TestStatisticsCoordinator(unittest.TestCase):
         api.async_get_hourly_usage.side_effect = fake_get_hourly_usage
         api.async_get_hourly_cost.return_value = {}
 
+        from homeassistant.config_entries import ConfigEntry
+
+        entry = ConfigEntry()
+        entry.data = {"email": "a@b.se", "password": "pw", "facility_id": 999}
         coord = coord_mod.GreenelyStatisticsCoordinator(
             hass=hass,
             api=api,
             facility_id="999",
             backfill_days=365,
+            config_entry=entry,
         )
 
         fixed_now = datetime(2026, 11, 28, 14, 51, tzinfo=STOCKHOLM)
@@ -807,6 +812,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
             api=api,
             facility_id="999",
             backfill_days=365,
+            config_entry=entry,
         )
         def fake_period_stats(
             _hass, _start, _end, _stat_ids, period, _units, types_arg
@@ -896,9 +902,15 @@ class TestStatisticsCoordinator(unittest.TestCase):
         cost_id = "greenely_energy:196202_electricity_cost"
 
         def fake_period_stats(
-            _hass, _start, _end, stat_ids, _period, _units, _types
+            _hass, _start, _end, stat_ids, period, _units, _types
         ):
             stat_id = next(iter(stat_ids))
+            if period == "day":
+                return {
+                    stat_id: [
+                        {"start": datetime(2025, 12, 1, 0, 0, tzinfo=UTC), "sum": 0.0}
+                    ]
+                }
             if stat_id == consumption_id:
                 return {consumption_id: stored_usage_rows}
             return {cost_id: stored_cost_rows}
@@ -1004,6 +1016,16 @@ class TestStatisticsCoordinator(unittest.TestCase):
         )
         add_mock = MagicMock()
 
+        def fake_period_revised(_h, _s, _e, stat_ids, period, _u, _t):
+            sid = next(iter(stat_ids))
+            if period == "day":
+                return {
+                    sid: [
+                        {"start": datetime(2025, 12, 1, 0, 0, tzinfo=UTC), "sum": 0.0}
+                    ]
+                }
+            return {consumption_id: stored_rows}
+
         with (
             patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
             patch.object(
@@ -1017,7 +1039,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
             patch.object(
                 coord_mod,
                 "statistics_during_period",
-                return_value={consumption_id: stored_rows},
+                side_effect=fake_period_revised,
             ),
             patch.object(coord_mod, "async_add_external_statistics", add_mock),
         ):
@@ -1348,7 +1370,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
         api.async_get_hourly_usage = AsyncMock()
         api.async_get_hourly_cost = AsyncMock()
         coord = coord_mod.GreenelyStatisticsCoordinator(
-            hass=hass, api=api, facility_id=facility_id, backfill_days=7
+            hass=hass, api=api, facility_id=facility_id, backfill_days=1
         )
         with (
             patch.object(coord_mod.dt_util, "now", return_value=now_1615),
@@ -1627,7 +1649,7 @@ class TestStatisticsCoordinator(unittest.TestCase):
         api.async_get_hourly_usage = AsyncMock()
         api.async_get_hourly_cost = AsyncMock()
         coord = coord_mod.GreenelyStatisticsCoordinator(
-            hass=hass, api=api, facility_id=facility_id, backfill_days=7
+            hass=hass, api=api, facility_id=facility_id, backfill_days=1
         )
 
         # Simulate a shortened interval (e.g. 5m gap before :15) followed by an outage at 16:15
@@ -2244,6 +2266,672 @@ class TestStatisticsCoordinator(unittest.TestCase):
                 self.assertFalse(coord_slow._backfill_tasks)
 
         asyncio.run(_run_shutdown_cancel())
+
+    def test_extended_backfill_when_backfill_days_increased_after_setup(self) -> None:
+        from homeassistant.config_entries import ConfigEntry
+
+        hass = HomeAssistant()
+        fixed_now = datetime(2026, 11, 28, 14, 15, tzinfo=STOCKHOLM)
+        consumption_id = "greenely_energy:777_electricity_consumption"
+        cost_id = "greenely_energy:777_electricity_cost"
+
+        entry = ConfigEntry()
+        entry.data = {
+            "email": "a@b.se",
+            "password": "pw",
+            "facility_id": 777,
+            "statistics_backfill_start": {
+                "usage": "2025-11-28",
+                "cost": "2025-11-28",
+            },
+        }
+        entry.options = {"statistics_backfill_days": 730}
+
+        # Existing recorder rows start at 2025-11-28 and are caught up through 13:00 CET (12:00 UTC)
+        existing_first_utc = datetime(2025, 11, 27, 23, 0, tzinfo=UTC)
+        existing_second_utc = datetime(2025, 11, 28, 0, 0, tzinfo=UTC)
+        existing_last_utc = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+        existing_hourly_rows = [
+            {"start": existing_first_utc, "sum": 0.0},
+            {"start": existing_second_utc, "sum": 1.5},
+            {"start": existing_last_utc, "sum": 100.0},
+        ]
+        # Recent 7-day reconcile rows (continuous, no gap, caught up)
+        reconcile_rows = [
+            {"start": datetime(2026, 11, 28, 11, 0, tzinfo=UTC), "sum": 99.0},
+            {"start": existing_last_utc, "sum": 100.0},
+        ]
+
+        usage_chunks: list[tuple[date, date]] = []
+        cost_chunks: list[tuple[date, date]] = []
+
+        def fake_usage(start: date, end: date):
+            usage_chunks.append((start, end))
+            if start == date(2024, 11, 28):
+                return {
+                    "0": {"localtime": "2024-11-28 00:00", "usage": 2000},
+                    "1": {"localtime": "2024-11-28 01:00", "usage": 3000},
+                }
+            return {}
+
+        def fake_cost(start: date, end: date):
+            cost_chunks.append((start, end))
+            if start == date(2024, 11, 28):
+                return {
+                    "0": {"localtime": "2024-11-28 00:00", "cost": 400000},
+                }
+            return {}
+
+        api = MagicMock()
+        api.async_get_hourly_usage = AsyncMock(side_effect=fake_usage)
+        api.async_get_hourly_cost = AsyncMock(side_effect=fake_cost)
+
+        def fake_period(_h, start_dt, _end_dt, stat_ids, period, _units, types_arg):
+            sid = next(iter(stat_ids))
+            if period == "day":
+                return {
+                    sid: [
+                        {"start": existing_first_utc, "sum": 0.0},
+                        {"start": existing_last_utc, "sum": 100.0},
+                    ]
+                }
+            if "change" in types_arg:
+                return {sid: [{"change": 12.5}]}
+            # Full existing hourly rows for backfill shifting (start_dt <= 2025-11-27)
+            if start_dt <= existing_first_utc:
+                return {sid: existing_hourly_rows}
+            return {sid: reconcile_rows}
+
+        add_mock = MagicMock()
+        coord = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass,
+            api=api,
+            facility_id="777",
+            backfill_days=730,
+            config_entry=entry,
+        )
+
+        async def _run_extended() -> None:
+            with (
+                patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+                patch.object(
+                    coord_mod,
+                    "get_last_statistics",
+                    side_effect=[
+                        {consumption_id: [{"start": existing_last_utc, "sum": 100.0}]},
+                        {cost_id: [{"start": existing_last_utc, "sum": 100.0}]},
+                    ],
+                ),
+                patch.object(
+                    coord_mod, "statistics_during_period", side_effect=fake_period
+                ),
+                patch.object(coord_mod, "async_add_external_statistics", add_mock),
+            ):
+                data = await coord.async_refresh()
+                self.assertEqual(data.yesterday_usage_kwh, 12.5)
+                # Even though incremental sync was caught up, extended backfill was scheduled!
+                self.assertEqual(len(coord._backfill_tasks), 2)
+                await asyncio.gather(*coord._backfill_tasks)
+
+        asyncio.run(_run_extended())
+
+        # Historical chunks fetched from 2024-11-28 up to existing boundary (2025-11-29)
+        self.assertTrue(usage_chunks)
+        self.assertEqual(usage_chunks[0][0], date(2024, 11, 28))
+        self.assertEqual(usage_chunks[-1][1], date(2025, 11, 29))
+        self.assertEqual(cost_chunks[0][0], date(2024, 11, 28))
+        self.assertEqual(cost_chunks[-1][1], date(2025, 11, 29))
+
+        # Both consumption and cost were shifted cleanly (+5.0 kWh and +4.0 SEK)
+        self.assertEqual(add_mock.call_count, 2)
+        usage_written = add_mock.call_args_list[0].args[2]
+        self.assertEqual(usage_written[0]["sum"], 0.0)
+        self.assertEqual(usage_written[-1]["start"], existing_last_utc)
+        self.assertEqual(usage_written[-1]["sum"], 105.0)
+        cost_written = add_mock.call_args_list[1].args[2]
+        self.assertEqual(cost_written[-1]["sum"], 104.0)
+
+        # Persisted watermarks updated to 2024-11-28
+        self.assertEqual(
+            entry.data["statistics_backfill_start"],
+            {"usage": "2024-11-28", "cost": "2024-11-28"},
+        )
+
+        # Fresh coordinator on next day restart (2026-11-29) with backfill_days=730:
+        # watermark 2024-11-28 <= target 2024-11-29 -> NO day query and NO backfill!
+        api.async_get_hourly_usage.reset_mock()
+        api.async_get_hourly_cost.reset_mock()
+        add_mock.reset_mock()
+        period_spy = MagicMock(side_effect=fake_period)
+        next_day_now = datetime(2026, 11, 29, 14, 15, tzinfo=STOCKHOLM)
+        next_last_utc = datetime(2026, 11, 29, 12, 0, tzinfo=UTC)
+        restarted = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass,
+            api=api,
+            facility_id="777",
+            backfill_days=730,
+            config_entry=entry,
+        )
+
+        def fake_period_next(_h, _s, _e, stat_ids, period, _u, types_arg):
+            sid = next(iter(stat_ids))
+            if "change" in types_arg:
+                return {sid: [{"change": 15.0}]}
+            return {
+                sid: [
+                    {"start": datetime(2026, 11, 29, 11, 0, tzinfo=UTC), "sum": 104.0},
+                    {"start": next_last_utc, "sum": 105.0},
+                ]
+            }
+
+        period_spy.side_effect = fake_period_next
+
+        async def _run_restarted() -> None:
+            with (
+                patch.object(coord_mod.dt_util, "now", return_value=next_day_now),
+                patch.object(
+                    coord_mod,
+                    "get_last_statistics",
+                    side_effect=[
+                        {consumption_id: [{"start": next_last_utc, "sum": 105.0}]},
+                        {cost_id: [{"start": next_last_utc, "sum": 104.0}]},
+                    ],
+                ),
+                patch.object(
+                    coord_mod, "statistics_during_period", side_effect=period_spy
+                ),
+                patch.object(coord_mod, "async_add_external_statistics", add_mock),
+            ):
+                await restarted.async_refresh()
+                self.assertFalse(restarted._backfill_tasks)
+
+        asyncio.run(_run_restarted())
+        api.async_get_hourly_usage.assert_not_called()
+        api.async_get_hourly_cost.assert_not_called()
+        add_mock.assert_not_called()
+        # No period="day" recorder scan needed thanks to watermark!
+        self.assertTrue(
+            all(call.args[4] == "hour" for call in period_spy.call_args_list)
+        )
+
+    def test_interrupted_initial_backfill_resumes_on_reload_with_updated_days(
+        self,
+    ) -> None:
+        from homeassistant.config_entries import ConfigEntry
+
+        hass = HomeAssistant()
+        fixed_now = datetime(2026, 11, 28, 14, 15, tzinfo=STOCKHOLM)
+        consumption_id = "greenely_energy:778_electricity_consumption"
+
+        # Entry has NO watermark yet (initial 365-day backfill was interrupted by options reload)
+        entry = ConfigEntry()
+        entry.data = {"email": "a@b.se", "password": "pw", "facility_id": 778}
+        entry.options = {"statistics_backfill_days": 730}
+
+        # Only the initial 7-day rows (2026-11-21 -> 2026-11-28) exist in recorder
+        earliest_7d_utc = datetime(2026, 11, 21, 0, 0, tzinfo=UTC)
+        latest_7d_utc = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+        seven_day_rows = [
+            {"start": earliest_7d_utc, "sum": 0.0},
+            {"start": datetime(2026, 11, 21, 1, 0, tzinfo=UTC), "sum": 2.0},
+            {"start": latest_7d_utc, "sum": 20.0},
+        ]
+        reconcile_7d_rows = [
+            {"start": datetime(2026, 11, 28, 11, 0, tzinfo=UTC), "sum": 19.0},
+            {"start": latest_7d_utc, "sum": 20.0},
+        ]
+
+        usage_chunks: list[tuple[date, date]] = []
+
+        def fake_usage(start: date, end: date):
+            usage_chunks.append((start, end))
+            if start == date(2024, 11, 28):
+                return {"0": {"localtime": "2024-11-28 00:00", "usage": 1500}}
+            return {}
+
+        api = MagicMock()
+        api.async_get_hourly_usage = AsyncMock(side_effect=fake_usage)
+        api.async_get_hourly_cost = AsyncMock(return_value={})
+
+        def fake_period(_h, start_dt, _end_dt, stat_ids, period, _u, types_arg):
+            sid = next(iter(stat_ids))
+            if sid != consumption_id:
+                return {}
+            if period == "day":
+                return {sid: [{"start": earliest_7d_utc, "sum": 0.0}]}
+            if "change" in types_arg:
+                return {sid: [{"change": 5.0}]}
+            if start_dt <= earliest_7d_utc - timedelta(days=2):
+                return {sid: seven_day_rows}
+            return {sid: reconcile_7d_rows}
+
+        add_mock = MagicMock()
+        coord = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass,
+            api=api,
+            facility_id="778",
+            backfill_days=730,
+            config_entry=entry,
+        )
+
+        async def _run_resume() -> None:
+            with (
+                patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+                patch.object(
+                    coord_mod,
+                    "get_last_statistics",
+                    side_effect=[
+                        {consumption_id: [{"start": latest_7d_utc, "sum": 20.0}]},
+                        {},
+                    ],
+                ),
+                patch.object(
+                    coord_mod, "statistics_during_period", side_effect=fake_period
+                ),
+                patch.object(coord_mod, "async_add_external_statistics", add_mock),
+            ):
+                await coord.async_refresh()
+                self.assertEqual(len(coord._backfill_tasks), 2)
+                await asyncio.gather(*coord._backfill_tasks)
+
+        asyncio.run(_run_resume())
+
+        # Consumption resumed full 730-day backfill (2024-11-28 -> 2026-11-23) and shifted +1.5 kWh
+        self.assertEqual(usage_chunks[0][0], date(2024, 11, 28))
+        self.assertEqual(usage_chunks[-1][1], date(2026, 11, 23))
+        add_mock.assert_called_once()
+        written = add_mock.call_args.args[2]
+        self.assertEqual(written[-1]["start"], latest_7d_utc)
+        self.assertEqual(written[-1]["sum"], 21.5)
+        self.assertEqual(
+            entry.data["statistics_backfill_start"],
+            {"usage": "2024-11-28", "cost": "2024-11-28"},
+        )
+
+    def test_extended_backfill_skips_covered_lowered_and_short_tenure_correctly(
+        self,
+    ) -> None:
+        from homeassistant.config_entries import ConfigEntry
+
+        hass = HomeAssistant()
+        fixed_now = datetime(2026, 11, 28, 14, 15, tzinfo=STOCKHOLM)
+        consumption_id = "greenely_energy:779_electricity_consumption"
+        cost_id = "greenely_energy:779_electricity_cost"
+        latest_utc = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+        reconcile_rows = [
+            {"start": datetime(2026, 11, 28, 11, 0, tzinfo=UTC), "sum": 9.0},
+            {"start": latest_utc, "sum": 10.0},
+        ]
+
+        # 1. Upgraded user (no watermark yet) who ALREADY has 365 days in recorder:
+        # skips backfill and persists watermark so future restarts skip day-period query.
+        entry_upgraded = ConfigEntry()
+        entry_upgraded.data = {"email": "a@b.se", "password": "pw", "facility_id": 779}
+        api = MagicMock()
+        api.async_get_hourly_usage = AsyncMock(return_value={})
+        api.async_get_hourly_cost = AsyncMock(return_value={})
+        coord_up = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass,
+            api=api,
+            facility_id="779",
+            backfill_days=365,
+            config_entry=entry_upgraded,
+        )
+
+        def period_already_full(_h, _s, _e, stat_ids, period, _u, types_arg):
+            sid = next(iter(stat_ids))
+            if period == "day":
+                return {
+                    sid: [
+                        {"start": datetime(2025, 11, 27, 23, 0, tzinfo=UTC), "sum": 0.0}
+                    ]
+                }
+            if "change" in types_arg:
+                return {sid: [{"change": 2.0}]}
+            return {sid: reconcile_rows}
+
+        async def _run_upgraded() -> None:
+            with (
+                patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+                patch.object(
+                    coord_mod,
+                    "get_last_statistics",
+                    side_effect=[
+                        {consumption_id: [{"start": latest_utc, "sum": 10.0}]},
+                        {cost_id: [{"start": latest_utc, "sum": 10.0}]},
+                    ],
+                ),
+                patch.object(
+                    coord_mod, "statistics_during_period", side_effect=period_already_full
+                ),
+                patch.object(coord_mod, "async_add_external_statistics"),
+            ):
+                await coord_up.async_refresh()
+                self.assertFalse(coord_up._backfill_tasks)
+
+        asyncio.run(_run_upgraded())
+        api.async_get_hourly_usage.assert_not_called()
+        api.async_get_hourly_cost.assert_not_called()
+        self.assertEqual(
+            entry_upgraded.data["statistics_backfill_start"],
+            {"usage": "2025-11-28", "cost": "2025-11-28"},
+        )
+
+        # 2. Lowering backfill_days (730 -> 90) preserves existing watermark and does not backfill
+        entry_lowered = ConfigEntry()
+        entry_lowered.data = {
+            "email": "a@b.se",
+            "password": "pw",
+            "facility_id": 779,
+            "statistics_backfill_start": {"usage": "2024-11-28", "cost": "2024-11-28"},
+        }
+        coord_low = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass,
+            api=api,
+            facility_id="779",
+            backfill_days=90,
+            config_entry=entry_lowered,
+        )
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(
+                coord_mod,
+                "get_last_statistics",
+                side_effect=[
+                    {consumption_id: [{"start": latest_utc, "sum": 10.0}]},
+                    {cost_id: [{"start": latest_utc, "sum": 10.0}]},
+                ],
+            ),
+            patch.object(
+                coord_mod, "statistics_during_period", side_effect=period_already_full
+            ),
+            patch.object(coord_mod, "async_add_external_statistics"),
+        ):
+            asyncio.run(coord_low.async_refresh())
+        self.assertFalse(coord_low._backfill_tasks)
+        self.assertEqual(
+            entry_lowered.data["statistics_backfill_start"],
+            {"usage": "2024-11-28", "cost": "2024-11-28"},
+        )
+
+        # 3. Short customer tenure: joined 2026-03-01, watermark is 2025-11-28, bumps to 730d:
+        # only fetches 2024-11-28 -> 2025-11-29 (not empty 2025-11-28..2026-03-01), gets {},
+        # writes nothing, and advances watermark to 2024-11-28.
+        entry_short = ConfigEntry()
+        entry_short.data = {
+            "email": "a@b.se",
+            "password": "pw",
+            "facility_id": 779,
+            "statistics_backfill_start": {"usage": "2025-11-28", "cost": "2025-11-28"},
+        }
+        short_chunks: list[tuple[date, date]] = []
+
+        def fake_empty_usage(start: date, end: date):
+            short_chunks.append((start, end))
+            return {}
+
+        api_short = MagicMock()
+        api_short.async_get_hourly_usage = AsyncMock(side_effect=fake_empty_usage)
+        api_short.async_get_hourly_cost = AsyncMock(return_value={})
+        joined_utc = datetime(2026, 3, 1, 0, 0, tzinfo=UTC)
+
+        def period_short_tenure(_h, _s, _e, stat_ids, period, _u, types_arg):
+            sid = next(iter(stat_ids))
+            if period == "day":
+                return {sid: [{"start": joined_utc, "sum": 0.0}]}
+            if "change" in types_arg:
+                return {sid: [{"change": 2.0}]}
+            return {sid: reconcile_rows}
+
+        add_mock = MagicMock()
+        coord_short = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass,
+            api=api_short,
+            facility_id="779",
+            backfill_days=730,
+            config_entry=entry_short,
+        )
+
+        async def _run_short_tenure() -> None:
+            with (
+                patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+                patch.object(
+                    coord_mod,
+                    "get_last_statistics",
+                    side_effect=[
+                        {consumption_id: [{"start": latest_utc, "sum": 10.0}]},
+                        {cost_id: [{"start": latest_utc, "sum": 10.0}]},
+                    ],
+                ),
+                patch.object(
+                    coord_mod, "statistics_during_period", side_effect=period_short_tenure
+                ),
+                patch.object(coord_mod, "async_add_external_statistics", add_mock),
+            ):
+                await coord_short.async_refresh()
+                self.assertEqual(len(coord_short._backfill_tasks), 2)
+                await asyncio.gather(*coord_short._backfill_tasks)
+
+        asyncio.run(_run_short_tenure())
+        self.assertEqual(short_chunks[0][0], date(2024, 11, 28))
+        self.assertEqual(short_chunks[-1][1], date(2025, 11, 29))
+        add_mock.assert_not_called()
+        self.assertEqual(
+            entry_short.data["statistics_backfill_start"],
+            {"usage": "2024-11-28", "cost": "2024-11-28"},
+        )
+
+    def test_extended_backfill_safety_guards_and_manual_reset(self) -> None:
+        from homeassistant.config_entries import ConfigEntry
+
+        hass = HomeAssistant()
+        fixed_now = datetime(2026, 11, 28, 14, 15, tzinfo=STOCKHOLM)
+        consumption_id = "greenely_energy:780_electricity_consumption"
+        cost_id = "greenely_energy:780_electricity_cost"
+        latest_utc = datetime(2026, 11, 28, 12, 0, tzinfo=UTC)
+        earliest_utc = datetime(2025, 11, 28, 0, 0, tzinfo=UTC)
+        reconcile_rows = [
+            {"start": datetime(2026, 11, 28, 11, 0, tzinfo=UTC), "sum": 9.0},
+            {"start": latest_utc, "sum": 10.0},
+        ]
+
+        # 1. If existing hourly rows vanish during extended backfill commit, refuse to write
+        # unshifted stats (protects cumulative sum continuity) and allow retry later.
+        entry_guard = ConfigEntry()
+        entry_guard.data = {
+            "email": "a@b.se",
+            "password": "pw",
+            "facility_id": 780,
+            "statistics_backfill_start": {"usage": "2025-11-28"},
+        }
+        api_guard = MagicMock()
+        api_guard.async_get_hourly_usage = AsyncMock(
+            return_value={"0": {"localtime": "2024-11-28 00:00", "usage": 1000}}
+        )
+        api_guard.async_get_hourly_cost = AsyncMock(return_value={})
+
+        def period_missing_hourly(_h, start_dt, _e, stat_ids, period, _u, types_arg):
+            sid = next(iter(stat_ids))
+            if period == "day":
+                return {sid: [{"start": earliest_utc, "sum": 0.0}]}
+            if "change" in types_arg:
+                return {sid: [{"change": 1.0}]}
+            if start_dt <= earliest_utc:
+                return {}  # Unexpectedly empty when loading existing rows to shift!
+            return {sid: reconcile_rows}
+
+        add_mock = MagicMock()
+        coord_guard = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass,
+            api=api_guard,
+            facility_id="780",
+            backfill_days=730,
+            config_entry=entry_guard,
+        )
+
+        async def _run_guard() -> None:
+            with (
+                patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+                patch.object(
+                    coord_mod,
+                    "get_last_statistics",
+                    side_effect=[
+                        {consumption_id: [{"start": latest_utc, "sum": 10.0}]},
+                        {cost_id: [{"start": latest_utc, "sum": 10.0}]},
+                    ],
+                ),
+                patch.object(
+                    coord_mod, "statistics_during_period", side_effect=period_missing_hourly
+                ),
+                patch.object(coord_mod, "async_add_external_statistics", add_mock),
+                self.assertLogs(
+                    "custom_components.greenely_energy.coordinator", level="WARNING"
+                ) as cm_warn,
+            ):
+                await coord_guard.async_refresh()
+                await asyncio.gather(*coord_guard._backfill_tasks)
+            self.assertTrue(
+                any("existing statistics" in msg for msg in cm_warn.output)
+            )
+
+        asyncio.run(_run_guard())
+        add_mock.assert_not_called()
+        self.assertNotIn(consumption_id, coord_guard._backfill_completed)
+        self.assertNotIn(consumption_id, coord_guard._backfill_scheduled)
+        self.assertEqual(
+            entry_guard.data["statistics_backfill_start"], {"usage": "2025-11-28"}
+        )
+
+        # 2. Recorder failure or empty day-period query during earliest check is handled gracefully,
+        # and malformed persisted watermark values are safely ignored.
+        entry_bad = ConfigEntry()
+        entry_bad.data = {
+            "email": "a@b.se",
+            "password": "pw",
+            "facility_id": 780,
+            "statistics_backfill_start": {"usage": "not-a-date", "cost": 123},
+        }
+        coord_err = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass,
+            api=api_guard,
+            facility_id="780",
+            backfill_days=730,
+            config_entry=entry_bad,
+        )
+
+        def period_day_fails(_h, _s, _e, stat_ids, period, _u, types_arg):
+            sid = next(iter(stat_ids))
+            if period == "day":
+                if sid == consumption_id:
+                    raise RuntimeError("recorder busy")
+                return {}
+            if "change" in types_arg:
+                return {sid: [{"change": 1.0}]}
+            return {sid: reconcile_rows}
+
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(
+                coord_mod,
+                "get_last_statistics",
+                side_effect=[
+                    {consumption_id: [{"start": latest_utc, "sum": 10.0}]},
+                    {cost_id: [{"start": latest_utc, "sum": 10.0}]},
+                ],
+            ),
+            patch.object(
+                coord_mod, "statistics_during_period", side_effect=period_day_fails
+            ),
+            patch.object(coord_mod, "async_add_external_statistics"),
+        ):
+            asyncio.run(coord_err.async_refresh())
+        self.assertFalse(coord_err._backfill_tasks)
+
+        # Non-mapping statistics_backfill_start and non-mapping entry.data are handled safely,
+        # and recording an unchanged watermark is a no-op.
+        entry_non_map = ConfigEntry()
+        entry_non_map.data = {"statistics_backfill_start": "corrupt"}
+        coord_non_map = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass,
+            api=api_guard,
+            facility_id="780",
+            backfill_days=7,
+            config_entry=entry_non_map,
+        )
+        self.assertIsNone(coord_non_map._get_backfill_watermark("usage"))
+        coord_non_map._record_backfill_watermark("usage", date(2025, 11, 28))
+        self.assertEqual(
+            entry_non_map.data["statistics_backfill_start"], {"usage": "2025-11-28"}
+        )
+        with patch.object(hass.config_entries, "async_update_entry") as update_spy:
+            coord_non_map._record_backfill_watermark("usage", date(2025, 11, 28))
+            update_spy.assert_not_called()
+
+        # 3. Manual reset (user deletes statistics in Developer Tools -> Statistics):
+        # last_start_ts is None -> runs fresh backfill and resets watermark even if old watermark was earlier!
+        entry_reset = ConfigEntry()
+        entry_reset.data = {
+            "email": "a@b.se",
+            "password": "pw",
+            "facility_id": 780,
+            "statistics_backfill_start": {
+                "usage": "2024-11-28",
+                "cost": "2024-11-28",
+            },
+        }
+        api_reset = MagicMock()
+        api_reset.async_get_hourly_usage = AsyncMock(
+            return_value={"0": {"localtime": "2026-11-27 12:00", "usage": 1000}}
+        )
+        api_reset.async_get_hourly_cost = AsyncMock(return_value={})
+
+        # Short backfill (7 days) resets watermark synchronously
+        coord_reset_short = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass,
+            api=api_reset,
+            facility_id="780",
+            backfill_days=7,
+            config_entry=entry_reset,
+        )
+        with (
+            patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+            patch.object(coord_mod, "get_last_statistics", return_value={}),
+            patch.object(coord_mod, "async_add_external_statistics"),
+        ):
+            asyncio.run(coord_reset_short.async_refresh())
+        self.assertEqual(
+            entry_reset.data["statistics_backfill_start"],
+            {"usage": "2026-11-21", "cost": "2026-11-21"},
+        )
+
+        # Longer backfill (30 days) resets watermark when background task completes
+        entry_reset.data["statistics_backfill_start"] = {
+            "usage": "2024-11-28",
+            "cost": "2024-11-28",
+        }
+        coord_reset_long = coord_mod.GreenelyStatisticsCoordinator(
+            hass=hass,
+            api=api_reset,
+            facility_id="780",
+            backfill_days=30,
+            config_entry=entry_reset,
+        )
+
+        async def _run_reset_long() -> None:
+            with (
+                patch.object(coord_mod.dt_util, "now", return_value=fixed_now),
+                patch.object(coord_mod, "get_last_statistics", return_value={}),
+                patch.object(coord_mod, "statistics_during_period", return_value={}),
+                patch.object(coord_mod, "async_add_external_statistics"),
+            ):
+                await coord_reset_long.async_refresh()
+                await asyncio.gather(*coord_reset_long._backfill_tasks)
+
+        asyncio.run(_run_reset_long())
+        self.assertEqual(
+            entry_reset.data["statistics_backfill_start"],
+            {"usage": "2026-10-29", "cost": "2026-10-29"},
+        )
 
 
 if __name__ == "__main__":

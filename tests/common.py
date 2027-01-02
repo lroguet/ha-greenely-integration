@@ -163,6 +163,26 @@ def install_ha_stubs() -> None:
         def async_get_entry(self, entry_id: str):
             return self._entries.get(entry_id)
 
+        def async_update_entry(
+            self,
+            entry,
+            *,
+            data=None,
+            options=None,
+            unique_id=None,
+        ) -> bool:
+            changed = False
+            if data is not None:
+                entry.data = dict(data)
+                changed = True
+            if options is not None:
+                entry.options = dict(options)
+                changed = True
+            if unique_id is not None:
+                entry.unique_id = unique_id
+                changed = True
+            return changed
+
     class HomeAssistant:
         def __init__(self):
             self.config = types.SimpleNamespace(currency="SEK", language="en")

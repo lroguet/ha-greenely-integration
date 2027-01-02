@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import replace
 from datetime import UTC, date, datetime, timedelta, tzinfo
 import logging
@@ -28,6 +28,7 @@ from .const import (
     DEFAULT_CURRENCY,
     DEFAULT_STATISTICS_BACKFILL_DAYS,
     DOMAIN,
+    GREENELY_STATISTICS_BACKFILL_STATE,
     INITIAL_SYNC_DAYS,
 )
 from .prices import (
@@ -428,6 +429,62 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         self._backfill_tasks.clear()
         await super().async_shutdown()
 
+    def _entry_data(self) -> Mapping[str, Any] | None:
+        """Return config_entry.data when it is a valid mapping."""
+        if self.config_entry is None:
+            return None
+        raw_data = getattr(self.config_entry, "data", None)
+        return raw_data if isinstance(raw_data, Mapping) else None
+
+    def _get_backfill_watermark(self, value_key: str) -> date | None:
+        """Return the earliest date already backfilled for value_key, if persisted."""
+        raw_data = self._entry_data()
+        if raw_data is None:
+            return None
+        state = raw_data.get(GREENELY_STATISTICS_BACKFILL_STATE)
+        if not isinstance(state, Mapping):
+            return None
+        raw_date = state.get(value_key)
+        if not isinstance(raw_date, str):
+            return None
+        try:
+            return date.fromisoformat(raw_date)
+        except ValueError:
+            return None
+
+    def _record_backfill_watermark(
+        self, value_key: str, start_date: date, *, reset: bool = False
+    ) -> None:
+        """Persist the earliest date covered by backfill for value_key on entry.data."""
+        raw_data = self._entry_data()
+        if raw_data is None:
+            return
+        assert self.config_entry is not None
+
+        existing_state = raw_data.get(GREENELY_STATISTICS_BACKFILL_STATE)
+        new_state: dict[str, str] = (
+            {
+                k: v
+                for k, v in existing_state.items()
+                if isinstance(k, str) and isinstance(v, str)
+            }
+            if isinstance(existing_state, Mapping)
+            else {}
+        )
+        previous = self._get_backfill_watermark(value_key)
+        effective = (
+            start_date
+            if reset or previous is None
+            else min(previous, start_date)
+        )
+        if previous == effective:
+            return
+        new_state[value_key] = effective.isoformat()
+        self.hass.config_entries.async_update_entry(
+            self.config_entry,
+            data={**raw_data, GREENELY_STATISTICS_BACKFILL_STATE: new_state},
+        )
+
     def diagnostics_summary(self) -> dict[str, Any]:
         """Return a redacted-safe diagnostics snapshot of statistics coordinator state."""
         data: GreenelyStatisticsData | None = self.data
@@ -736,6 +793,16 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
                         statistic_id,
                         current_hour_utc - timedelta(hours=1),
                     )
+                    await self._async_maybe_schedule_extended_backfill(
+                        metadata=metadata,
+                        fetch_fn=fetch_fn,
+                        value_key=value_key,
+                        local_today=local_today,
+                        local_tz=local_tz,
+                        scale_divisor=scale_divisor,
+                        allow_negative=allow_negative,
+                        window_sums=window_sums,
+                    )
                     return None, last_start_ts
 
                 if can_reconcile:
@@ -811,11 +878,120 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
                             local_tz=local_tz,
                             scale_divisor=scale_divisor,
                             allow_negative=allow_negative,
+                            reset_watermark=True,
                         )
-                elif not stats:
-                    self._backfill_completed.add(statistic_id)
+                else:
+                    self._record_backfill_watermark(
+                        value_key, start_date, reset=True
+                    )
+                    if not stats:
+                        self._backfill_completed.add(statistic_id)
+            else:
+                await self._async_maybe_schedule_extended_backfill(
+                    metadata=metadata,
+                    fetch_fn=fetch_fn,
+                    value_key=value_key,
+                    local_today=local_today,
+                    local_tz=local_tz,
+                    scale_divisor=scale_divisor,
+                    allow_negative=allow_negative,
+                    window_sums=window_sums,
+                )
 
             return entries, latest_stored_ts
+
+    async def _async_maybe_schedule_extended_backfill(
+        self,
+        *,
+        metadata: StatisticMetaData,
+        fetch_fn: Callable[
+            [date, date], Awaitable[dict[str, Any] | list[dict[str, Any]] | None]
+        ],
+        value_key: str,
+        local_today: date,
+        local_tz: tzinfo,
+        scale_divisor: float,
+        allow_negative: bool,
+        window_sums: list[tuple[int, float]],
+    ) -> None:
+        """Schedule background backfill when backfill_days extends before stored LTS."""
+        statistic_id = metadata["statistic_id"]
+        if (
+            statistic_id in self._backfill_completed
+            or statistic_id in self._backfill_scheduled
+        ):
+            return
+
+        target_start = local_today - timedelta(days=self._backfill_days)
+        watermark = self._get_backfill_watermark(value_key)
+        if watermark is not None and watermark <= target_start:
+            self._backfill_completed.add(statistic_id)
+            return
+
+        target_start_utc = datetime(
+            target_start.year,
+            target_start.month,
+            target_start.day,
+            tzinfo=local_tz,
+        ).astimezone(UTC)
+        if window_sums and window_sums[0][0] <= int(target_start_utc.timestamp()):
+            self._backfill_completed.add(statistic_id)
+            self._record_backfill_watermark(value_key, target_start)
+            return
+
+        try:
+            earliest_period = await get_instance(self.hass).async_add_executor_job(
+                statistics_during_period,
+                self.hass,
+                datetime(1970, 1, 1, tzinfo=UTC),
+                None,
+                {statistic_id},
+                "day",
+                None,
+                {"sum"},
+            )
+        except Exception as err:
+            _LOGGER.debug(
+                "Unable to inspect earliest Greenely statistic for %s: %s",
+                statistic_id,
+                err,
+            )
+            return
+
+        earliest_rows = extract_hourly_sums(earliest_period, statistic_id)
+        if not earliest_rows:
+            return
+
+        earliest_ts = earliest_rows[0][0]
+        earliest_local_date = datetime.fromtimestamp(earliest_ts, tz=local_tz).date()
+        if earliest_local_date <= target_start:
+            self._backfill_completed.add(statistic_id)
+            self._record_backfill_watermark(value_key, target_start)
+            return
+
+        fetch_end = min(
+            earliest_local_date + timedelta(days=2),
+            local_today + timedelta(days=1),
+        )
+        if watermark is not None and watermark <= earliest_local_date:
+            fetch_end = min(fetch_end, watermark + timedelta(days=1))
+
+        existing_start_utc = datetime.fromtimestamp(earliest_ts, tz=UTC) - timedelta(
+            days=2
+        )
+        self._schedule_background_backfill(
+            metadata=metadata,
+            fetch_fn=fetch_fn,
+            value_key=value_key,
+            historical_start=target_start,
+            recent_start=fetch_end,
+            local_tz=local_tz,
+            scale_divisor=scale_divisor,
+            allow_negative=allow_negative,
+            existing_start_utc=existing_start_utc,
+            require_existing_rows=True,
+            reset_watermark=False,
+        )
 
     def _schedule_background_backfill(
         self,
@@ -830,6 +1006,9 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         local_tz: tzinfo,
         scale_divisor: float,
         allow_negative: bool,
+        existing_start_utc: datetime | None = None,
+        require_existing_rows: bool = False,
+        reset_watermark: bool = False,
     ) -> None:
         """Schedule a background task to import older historical statistics."""
         statistic_id = metadata["statistic_id"]
@@ -843,6 +1022,9 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
             local_tz=local_tz,
             scale_divisor=scale_divisor,
             allow_negative=allow_negative,
+            existing_start_utc=existing_start_utc,
+            require_existing_rows=require_existing_rows,
+            reset_watermark=reset_watermark,
         )
         if self.config_entry is not None and hasattr(
             self.config_entry, "async_create_background_task"
@@ -870,6 +1052,9 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
         local_tz: tzinfo,
         scale_divisor: float,
         allow_negative: bool,
+        existing_start_utc: datetime | None = None,
+        require_existing_rows: bool = False,
+        reset_watermark: bool = False,
     ) -> None:
         """Fetch and import older historical statistics without blocking startup."""
         statistic_id = metadata["statistic_id"]
@@ -907,12 +1092,16 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
             self._backfill_scheduled.discard(statistic_id)
             return
 
-        recent_start_utc = datetime(
-            recent_start.year,
-            recent_start.month,
-            recent_start.day,
-            tzinfo=local_tz,
-        ).astimezone(UTC)
+        if existing_start_utc is None:
+            existing_start_utc = (
+                datetime(
+                    recent_start.year,
+                    recent_start.month,
+                    recent_start.day,
+                    tzinfo=local_tz,
+                ).astimezone(UTC)
+                - timedelta(days=1)
+            )
 
         async with self._stats_lock:
             current_hour_utc = dt_util.now(local_tz).astimezone(UTC).replace(
@@ -921,7 +1110,7 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
             existing_period = await get_instance(self.hass).async_add_executor_job(
                 statistics_during_period,
                 self.hass,
-                recent_start_utc - timedelta(days=1),
+                existing_start_utc,
                 None,
                 {statistic_id},
                 "hour",
@@ -930,6 +1119,13 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
             )
             existing_rows = extract_hourly_sums(existing_period, statistic_id)
             if not existing_rows:
+                if require_existing_rows:
+                    _LOGGER.warning(
+                        "Skipping extended Greenely statistics backfill for %s: unable to load existing statistics",
+                        statistic_id,
+                    )
+                    self._backfill_scheduled.discard(statistic_id)
+                    return
                 existing_rows = self._initial_written_rows.get(statistic_id, [])
 
             shifted_stats = build_backfill_shifted_statistic_data(
@@ -951,6 +1147,9 @@ class GreenelyStatisticsCoordinator(DataUpdateCoordinator[GreenelyStatisticsData
                     statistic_id,
                 )
             self._backfill_completed.add(statistic_id)
+            self._record_backfill_watermark(
+                value_key, historical_start, reset=reset_watermark
+            )
             self._initial_written_rows.pop(statistic_id, None)
 
     async def _async_fetch_chunked_hourly(

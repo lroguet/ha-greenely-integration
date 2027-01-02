@@ -5,6 +5,19 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.6-beta.2] - 2027-01-02
+
+### Added
+- **Dynamic historical backfill**: Increasing **Statistics backfill days** in Options after setup (for example, `365 → 730`) now automatically detects the extended window and backfills earlier available hourly consumption and cost history in the background while shifting existing cumulative Long-Term Statistics sums seamlessly with zero Energy Dashboard discontinuities.
+- Persisted per-series backfill start watermarks (`statistics_backfill_start`) in config entry data so normal hourly polls and Home Assistant restarts skip redundant recorder scans and never re-fetch empty older history when customer tenure is shorter than `statistics_backfill_days`, while lowering `statistics_backfill_days` preserves existing data and manually deleting statistics in Home Assistant resets the watermark for a clean re-import.
+
+### Changed
+- Updated Options descriptions across English (`en`), Swedish (`sv`), and Finnish (`fi`) to reflect dynamic background backfill when increasing **Statistics backfill days**.
+- Updated `README.md` (moved **Prerequisites** outside the Marketplace-excluded section, documented dynamic backfill, noted the primary `★` facility dropdown and solar/grid-export limitation) and refreshed the sign-in, facility selection, and options dialog screenshots under `documentation/screenshots/`.
+
+### Fixed
+- Automatically resumes interrupted initial historical backfills (for example, if Home Assistant restarts or Options are saved before the first background backfill finishes) instead of leaving only the initial 7-day window imported.
+
 ## [1.3.6-beta.1] - 2027-01-01
 
 ### Added
@@ -161,6 +174,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 - English (`en`) and Swedish (`sv`) UI and entity translations.
 - Home Assistant Marketplace metadata (`hacs.json`, `manifest.json`) and GitHub Actions CI workflows for `hassfest`, `hacs/action`, and unit tests.
 
+[1.3.6-beta.2]: https://github.com/lroguet/ha-greenely-integration/compare/v1.3.6-beta.1...v1.3.6-beta.2
 [1.3.6-beta.1]: https://github.com/lroguet/ha-greenely-integration/compare/v1.3.5...v1.3.6-beta.1
 [1.3.5]: https://github.com/lroguet/ha-greenely-integration/compare/v1.3.4...v1.3.5
 [1.3.4]: https://github.com/lroguet/ha-greenely-integration/compare/v1.3.3...v1.3.4

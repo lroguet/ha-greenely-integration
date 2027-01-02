@@ -195,9 +195,9 @@
                 "data_description": {
                     "energy_statistics": "Importera timförbrukning och kostnad till Home Assistants långtidsstatistik och aktivera sensorn för gårdagens förbrukning.",
                     "prices": "Aktivera tim- och kvartsvisa spotprissensorer, prisnivåsensorer och åtgärden get_prices.",
-                    "statistics_backfill_days": "Antal dagar av timhistorik att importera vid första installationen (1–3650)."
+                    "statistics_backfill_days": "Antal dagar av timhistorik att importera (1–3650). En ökning fyller på äldre tillgänglig historik i bakgrunden; en minskning behåller redan importerad data."
                 },
-                "description": "Välj vilka Greenely-funktioner som ska vara aktiverade. Historikdagar gäller bara vid den första importen; inaktivering av en funktion tar bort dess entiteter vid omladdning.",
+                "description": "Välj vilka Greenely-funktioner som ska vara aktiverade. En ökning av historikdagar importerar äldre historik i bakgrunden; inaktivering av en funktion tar bort dess entiteter vid omladdning.",
                 "title": "Greenely Energy-inställningar"
             }
         }

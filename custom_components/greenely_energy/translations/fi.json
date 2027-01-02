@@ -195,9 +195,9 @@
                 "data_description": {
                     "energy_statistics": "Tuo tuntikohtainen kulutus ja kustannus Home Assistantin pitkäaikaistilastoihin ja ota käyttöön eilisen kulutuksen anturi.",
                     "prices": "Ota käyttöön tunti- ja varttikohtaiset pörssihinta-anturit, hintatasoanturit sekä get_prices-toiminto.",
-                    "statistics_backfill_days": "Ensimmäisen käyttöönoton yhteydessä tuotavan tuntihistorian päivien määrä (1–3650)."
+                    "statistics_backfill_days": "Tuotavan tuntihistorian päivien määrä (1–3650). Arvon kasvattaminen täydentää vanhemman saatavilla olevan historian taustalla; pienentäminen säilyttää jo tuodut tiedot."
                 },
-                "description": "Valitse käytettävät Greenely-ominaisuudet. Historiapäivät koskevat vain ensimmäistä tuontia; ominaisuuden poistaminen käytöstä poistaa sen entiteetit uudelleenlatauksessa.",
+                "description": "Valitse käytettävät Greenely-ominaisuudet. Historiapäivien kasvattaminen tuo vanhempaa historiaa taustalla; ominaisuuden poistaminen käytöstä poistaa sen entiteetit uudelleenlatauksessa.",
                 "title": "Greenely Energy -asetukset"
             }
         }

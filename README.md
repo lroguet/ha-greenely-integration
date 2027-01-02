@@ -29,15 +29,15 @@ Custom integration to import hourly electricity usage, cost, and spot prices fro
 - **Supported UI languages**: English (`en`), Swedish (`sv`), and Finnish (`fi`).
 - **Not supported**: Greenely live P1/HAN hardware meter dongles and in-app smart device controls (such as EV smart charging, batteries, solar inverters, or heat pump controls managed inside the Greenely mobile app).
 
+## Prerequisites
+
+- An active **Greenely** account (the email and password used to sign in to the Greenely mobile app) with at least one registered electricity facility.
+- Home Assistant **2026.11.0+** with the `recorder` integration enabled (enabled by default).
+
 <!-- ha-marketplace:exclude-start -->
 ## Installation
 
 Requires **Home Assistant 2026.11.0+**.
-
-### Prerequisites
-
-- An active **Greenely** account (the email and password used to sign in to the Greenely mobile app) with at least one registered electricity facility.
-- Home Assistant **2026.11.0+** with the `recorder` integration enabled (enabled by default).
 
 ### Home Assistant Marketplace (recommended)
 
@@ -64,11 +64,11 @@ Go to **Settings → Devices & Services → Add Integration** and search for **G
    <em>Sign in with your Greenely account credentials.</em>
    </p>
 
-2. Select the **Facility** you want to configure from the list fetched from your Greenely account (the primary facility is pre-selected; repeat setup if you want to add additional facilities).
+2. Select the **Facility** you want to configure from the dropdown fetched from your Greenely account (the primary facility is marked with `★` and pre-selected; repeat setup if you want to add additional facilities).
 
    <p>
    <img src="./documentation/screenshots/greenely-choose-facility.png" alt="Greenely facility selection dialog" width="480" /><br />
-   <em>Choose the facility to configure (your primary facility is pre-selected).</em>
+   <em>Choose the facility to configure (your primary facility is marked with ★ and pre-selected).</em>
    </p>
 
 ### Setup parameters
@@ -86,7 +86,7 @@ Open **Settings → Devices & Services → Greenely Energy → Configure**:
 | Option | Type | Default | Description |
 | :--- | :--- | :---: | :--- |
 | **Energy Dashboard statistics** | boolean | `true` | Imports hourly kWh consumption and cost into Home Assistant Long-Term Statistics and creates `sensor.greenely_energy_yesterday_usage`. |
-| **Statistics backfill days** | number (`1–3650`) | `365` | Days of hourly history to backfill on first setup (the most recent 7 days import immediately; older history backfills in the background; subsequent refreshes reconcile the past 7 days). |
+| **Statistics backfill days** | number (`1–3650`) | `365` | Days of hourly history to import (the most recent 7 days import immediately; older history backfills in the background). Increasing this value later automatically backfills older available history in the background; decreasing it preserves already-imported data. |
 | **Spot prices** | boolean | `true` | Creates hourly price and price level sensors (enabled) plus opt-in quarter-hourly sensors (disabled by default) and enables the `greenely_energy.get_prices` action. |
 
 At least one feature (**Energy Dashboard statistics** or **Spot prices**) must remain enabled when saving options—unchecking both displays a validation error. Disabling either feature automatically removes its corresponding unused sensor entities from the entity registry when the entry reloads.
@@ -231,7 +231,7 @@ This integration uses **cloud polling** (`iot_class: cloud_polling`) against Gre
 - **Hourly statistics & yesterday's usage**:
   - Polls clock-aligned at **`:15` past each UTC hour** plus a deterministic per-facility jitter (`0–119 s`) to avoid thundering-herd spikes.
   - If consumption or cost is exactly one completed hour behind (the most recently ended hour is still finalizing), schedules a single fallback retry at **`:35` past the hour** (+ jitter).
-  - On first setup, imports the **most recent 7 days** synchronously so setup finishes quickly and `Yesterday usage` is immediately available, then automatically backfills any older history (`>7` days, up to `statistics_backfill_days`) in the background in 90-day chunks while keeping cumulative sums continuous. Subsequent syncs reconcile a **7-day rolling lookback** to backfill delayed grid-operator readings and update revised hours, skipping API calls entirely when already caught up with no gaps.
+  - On first setup, imports the **most recent 7 days** synchronously so setup finishes quickly and `Yesterday usage` is immediately available, then automatically backfills any older history (`>7` days, up to `statistics_backfill_days`) in the background in 90-day chunks while keeping cumulative sums continuous. If you later increase **Statistics backfill days** (or if an initial backfill was interrupted by a restart/reload), the coordinator detects the extended window and backfills the earlier history in the background while shifting existing cumulative sums seamlessly. Subsequent syncs reconcile a **7-day rolling lookback** to backfill delayed grid-operator readings and update revised hours, skipping API calls entirely when already caught up with no gaps.
 - **Spot prices & price levels**:
   - Advances sensor states **locally** (zero API calls) at **`:00:01`, `:15:01`, `:30:01`, and `:45:01`**, including automatic midnight schedule rotation in the **facility's timezone** (falling back to Home Assistant's timezone if unavailable).
   - Fetches today's schedule once per day, then checks every **15 minutes** starting at **13:00 `Europe/Stockholm` (CET/CEST)** (Nord Pool's day-ahead publication window) until tomorrow's complete schedule (`23`/`24`/`25` DST-exact hours) is published.
@@ -248,8 +248,8 @@ This integration uses **cloud polling** (`iot_class: cloud_polling`) against Gre
 - **Quarter-hourly availability**: 15-minute price sensors require Greenely to include `quarters_prices` for your bidding zone/market.
 - **Currency follows Home Assistant settings**: Price units (`<currency>/kWh`) and cost statistics use Home Assistant's configured currency (defaulting to `SEK` if unset) rather than a currency field from the Greenely API.
 - **Cross-timezone price schedule attributes**: Each facility uses the timezone reported by Greenely (for example, `Europe/Stockholm` or `Europe/Helsinki`) for API queries, midnight rollovers, `yesterday_usage`, and schedule attributes (`current_day`, `next_day`, `previous_day`). For cross-timezone automations (such as monitoring a Finnish facility from a Swedish Home Assistant instance), use the `greenely_energy.get_prices` action, which returns offset-aware ISO-8601 timestamps (for example, `+02:00`).
+- **No solar production / grid export yet**: Electricity produced by solar panels and sold back to the grid (*Return to grid* and feed-in compensation) is not currently imported.
 - **Cloud-only & read-only**: Requires an internet connection and does not control devices linked inside the Greenely app.
-- **Backfill runs on first import only**: Changing **Statistics backfill days** after statistics already exist in the recorder does not retroactively import older history before the earliest stored statistic.
 
 ## Troubleshooting
 
@@ -264,7 +264,7 @@ This integration uses **cloud polling** (`iot_class: cloud_polling`) against Gre
   - `config_entry_ambiguous`: Pass `config_entry` explicitly when multiple configured facilities have **Spot prices** enabled.
   - `prices_unavailable`: Wait for the initial prices refresh to complete (or check connectivity logs).
 - **Wrong currency displayed**: Check **Settings → System → General → Currency** in Home Assistant and reload the integration.
-- **Need to re-run historical backfill with a larger window**: Delete the existing `greenely_energy:<facility_id>_electricity_consumption` and `greenely_energy:<facility_id>_electricity_cost` series under **Developer Tools → Statistics**, update **Statistics backfill days** under **Configure**, and reload the integration.
+- **Want to import more historical data**: Increase **Statistics backfill days** under **Configure** and save — the integration automatically backfills earlier available history in the background while keeping existing cumulative sums continuous. If you ever want a completely clean re-import from scratch, delete `greenely_energy:<facility_id>_electricity_consumption` and `greenely_energy:<facility_id>_electricity_cost` under **Developer Tools → Statistics** and reload the integration.
 - **Electricity cost statistics missing while consumption works**: Some Greenely plans do not return hourly cost data; consumption sync continues normally and cost failures log a single warning until recovery.
 
 ### Diagnostics
